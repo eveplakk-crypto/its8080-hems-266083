@@ -4,24 +4,28 @@ ITS8080 Energy Data Science project. One household with rooftop PV: hourly elect
 weather from 1 July 2013 to 7 July 2014. The project goes from data cleaning to a **day-ahead forecast of hourly
 demand** that a home energy management system (battery + PV) could plan with.
 
-**Notebook:** [`notebooks/266083_project.ipynb`](notebooks/266083_project.ipynb)
-[![Open in nbviewer](https://raw.githubusercontent.com/jupyter/design/master/logos/Badges/nbviewer_badge.svg)](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/266083_project.ipynb)
-**View it in the notebook viewer (nbviewer):** https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/266083_project.ipynb
+## Notebooks
 
-## What the notebook covers
+One notebook per part, in `notebooks/`. Each one runs on its own: it loads the training data itself, and the only
+cross-part input (Part 8 compares against the Part 6 scores) is computed on the spot if Part 6 has not been run.
+The project conclusions are at the end of notebook 8.
 
-| Part | Content |
-|---|---|
-| 1 | Data loading, quality checks, decomposition and profiles of demand, PV and price |
-| 2 | Missing values in `pv_mod1`: deletion, univariate and multivariate imputation, live (causal) alternatives |
-| 3 | Demand and weather: statistics, driver ranking, distributions and transformations |
-| 4 | Lag, calendar and weather features; availability at prediction time; feature ranking |
-| 5 | Evaluation protocol (time-ordered split, walk-forward), MAE and nRMSE, baselines |
-| 6 | Stationarity (ADF + KPSS), ACF/PACF, ARMA-family models, SARIMAX with hour of day |
-| 7 | Out-of-sample rolling 7-day forecast (recursive and multi-output), error by horizon, 80 % prediction intervals |
+| Part | Notebook | Content |
+|---|---|---|
+| 1 | [`01_data_exploration.ipynb`](notebooks/01_data_exploration.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/01_data_exploration.ipynb) | Data loading, quality checks, decomposition and profiles of demand, PV and price |
+| 2 | [`02_missing_values.ipynb`](notebooks/02_missing_values.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/02_missing_values.ipynb) | Missing values in `pv_mod1`: deletion, univariate and multivariate imputation, live (causal) alternatives |
+| 3 | [`03_demand_and_weather.ipynb`](notebooks/03_demand_and_weather.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/03_demand_and_weather.ipynb) | Demand and weather: statistics, driver ranking, distributions and transformations |
+| 4 | [`04_features.ipynb`](notebooks/04_features.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/04_features.ipynb) | Lag, calendar and weather features; availability at prediction time; feature ranking |
+| 5 | [`05_evaluation_protocol.ipynb`](notebooks/05_evaluation_protocol.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/05_evaluation_protocol.ipynb) | Evaluation protocol (time-ordered split, walk-forward), MAE and nRMSE, baselines |
+| 6 | [`06_arma_models.ipynb`](notebooks/06_arma_models.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/06_arma_models.ipynb) | Stationarity (ADF + KPSS), ACF/PACF, ARMA-family models, SARIMAX with hour of day |
+| 7 | [`07_forecast_week.ipynb`](notebooks/07_forecast_week.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/07_forecast_week.ipynb) | Out-of-sample rolling 7-day forecast (recursive and multi-output), error by horizon, 80 % prediction intervals |
+| 8 | [`08_ml_model.ipynb`](notebooks/08_ml_model.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/08_ml_model.ipynb) | ML model with exogenous inputs (gradient boosting): tuning, improvement per feature, failed configuration, model vs features; project conclusions |
 
-Main results: the multi-output ridge model is the best model (validation MAE 0.221 kWh, nRMSE 0.644; forecast week
-nRMSE 0.541). It loses to "same hour yesterday" on 4–6 July 2014, when the household appears to have been away.
+Main results: the gradient-boosting model (Part 8) has the lowest MAE of all models (validation 0.185 kWh, test
+0.155 kWh, against 0.221 / 0.187 for the multi-output ridge), but on nRMSE it only ties the ridge (validation 0.645 vs
+0.647). Its gain comes mostly from the absolute-error loss combined with trees, not from new features; weather adds
+nothing in April–June. The out-of-sample week was forecast with the multi-output ridge (nRMSE 0.541), which loses to
+"same hour yesterday" on 4–6 July 2014, when the household appears to have been away.
 
 ## Run it
 
@@ -34,18 +38,20 @@ python3.14 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# run the notebook top to bottom (about 8 minutes)
-jupyter nbconvert --to notebook --execute --inplace \
-    --ExecutePreprocessor.timeout=1800 notebooks/266083_project.ipynb
+# run every notebook in order (about 12 minutes in total)
+for nb in notebooks/0*.ipynb; do
+    jupyter nbconvert --to notebook --execute --inplace \
+        --ExecutePreprocessor.timeout=1800 "$nb"
+done
 
-# or open it interactively
-jupyter lab notebooks/266083_project.ipynb
+# or open them interactively
+jupyter lab notebooks/
 ```
 
 The same steps also run without Jupyter:
 
 ```bash
-python main.py       # every step, 1–30
+python main.py       # every step, 1–33
 python forecast.py   # only the out-of-sample 7-day forecast (about 2 minutes)
 ```
 
@@ -55,7 +61,7 @@ python forecast.py   # only the out-of-sample 7-day forecast (about 2 minutes)
 - **Fixed random seed:** `SEED = 0` in `src/config.py`; `set_seeds()` fixes the Python, NumPy and hash seeds, and every
   scikit-learn estimator and random sample gets `random_state=0`.
 - **Only raw data is committed** (`data/raw/`). Everything in `data/processed/` and `outputs/` is regenerated by the
-  notebook; the figures are also embedded in the notebook.
+  notebooks; the figures are also embedded in them.
 - Checked by running the notebook from a fresh copy in a new virtual environment: no errors, and every result table
   matched the original run (differences at most 1e-16, from floating-point summation order).
 
@@ -64,7 +70,7 @@ python forecast.py   # only the out-of-sample 7-day forecast (about 2 minutes)
 ```
 data/raw/          the three source CSV files (training, forecast week, optimization day)
 data/processed/    derived datasets (regenerated, git-ignored)
-notebooks/         266083_project.ipynb — the full project, top to bottom
+notebooks/         01_…08_*.ipynb — one notebook per part, each runs on its own
 src/               the code: cleaning, features, models, evaluation, forecasting pipeline
 main.py            runs every step without Jupyter
 forecast.py        runs only the out-of-sample forecasting pipeline

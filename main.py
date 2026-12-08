@@ -195,6 +195,15 @@ HORIZON_NAME = "266083_error_by_horizon.csv"
 HORIZON_FIGURE = "error_by_horizon.png"
 WINDOW_NAME = "266083_multi_output_training_window.csv"
 WINDOW_FIGURE = "multi_output_training_window.png"
+ML_TUNING_NAME = "266083_ml_tuning_validation.csv"
+ML_IMPORTANCE_NAME = "266083_ml_permutation_importance.csv"
+ML_SCORES_NAME = "266083_ml_scores.csv"
+ML_FORECASTS_NAME = "266083_ml_forecasts.csv"
+ML_FIGURE = "ml_walk_forward_week.png"
+ML_FORWARD_NAME = "266083_ml_forward_addition.csv"
+ML_LOO_NAME = "266083_ml_leave_one_out.csv"
+ML_MODEL_VS_FEATURES_NAME = "266083_ml_model_vs_features.csv"
+MULTI_OUTPUT_NAME = "Multi-output ridge (yesterday's 24 h)"
 #: Categorical slots 3 and 4 for the two models; slot 2 is demand.
 MODEL_COLORS = ["#1baf7a", "#eda100"]
 
@@ -1958,6 +1967,271 @@ def train_sarimax_hour(df: pd.DataFrame) -> pd.DataFrame:
     return scores
 
 
+def multi_output_forecasts(df: pd.DataFrame, y: pd.Series, days: dict,
+                           folds: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Multi-output ridge under the protocol, for comparison with the ML model."""
+    from src import multi_output
+    inputs, targets = multi_output.design(multi_output.daily_matrix(y))
+
+    def forecast(fit_end, day_list):
+        use = inputs.index <= fit_end
+        model = multi_output.fit(inputs[use], targets[use])
+        return pd.concat([multi_output.forecast_day(model, inputs.loc[d], d) for d in day_list])
+
+    train_end = pd.Timestamp(SPLITS[0][2], tz="UTC")
+    val_end = pd.Timestamp(SPLITS[1][2], tz="UTC")
+    split_fc = pd.concat([forecast(train_end, days["validation"]),
+                          forecast(val_end, days["test"])]).reindex(df.index)
+    wf_fc = pd.concat([forecast(f["train_end"], [f["test_start"]])
+                       for _, f in folds.iterrows()]).reindex(df.index)
+    return split_fc, wf_fc
+
+
+def ensure_arma_scores(df: pd.DataFrame) -> None:
+    """Part 8 compares against the Part 6 models. If their score tables are not
+    in outputs/tables yet (Part 6 not run), compute them here, quietly."""
+    import contextlib
+    import io
+    if (TABLES / ARIMA_SCORES_NAME).exists() and (TABLES / SARIMAX_SCORES_NAME).exists():
+        return
+    print("Part 6 score tables not found; fitting the ARMA-family models first (a few minutes)...")
+    with contextlib.redirect_stdout(io.StringIO()):
+        train_arima_models(df)
+        train_sarimax_hour(df)
+
+
+def train_ml_model(df: pd.DataFrame) -> pd.DataFrame:
+    """Gradient boosting on lagged demand + calendar + weather, scored day-ahead.
+
+    y_t = phi(y_{t-1}, f_{t-1}, ...), forecast recursively over each day.
+    Settings are chosen on validation; test is scored once with them.
+    """
+    from src import ml_models as ml
+
+    frame = split_frame(df)
+    outage = frame["outage"].reindex(df.index)
+    y = model_series(df["Demand"], outage)
+    usable = (~outage & df["Demand"].notna()).reindex(y.index).fillna(False)
+    actual = df["Demand"].where(~outage)
+    normaliser = training_mean(df["Demand"], frame)
+    train_end = pd.Timestamp(SPLITS[0][2], tz="UTC")
+    val_end = pd.Timestamp(SPLITS[1][2], tz="UTC")
+    days = {name: pd.DatetimeIndex(frame.index[frame["split"] == name].floor("D").unique())
+            for name in ("validation", "test")}
+    folds = walk_forward_folds(df.index)
+
+    forecasts, tuning, chosen = {}, [], {}
+    for variant, weather_lag in ml.WEATHER_LAG.items():
+        name = ml.model_name(variant)
+        X = ml.design(y, ml.weather_frame(df, weather_lag))
+        grid = ml.tune(X, y, usable, train_end, days["validation"], actual, normaliser)
+        tuning.append(grid.assign(variant=variant))
+        params = {k: grid.iloc[0][k] for k in ml.GRID[0]}
+        params = {k: (int(v) if k in ("max_depth", "max_iter", "min_samples_leaf")
+                      else float(v) if k == "learning_rate" else v)
+                  for k, v in params.items()}
+        chosen[name] = params
+        print(f"{name}: best on validation {params} "
+              f"(MAE {grid.iloc[0]['MAE_kWh']:.3f}, nRMSE {grid.iloc[0]['nRMSE']:.3f})")
+
+        fitted_train = ml.fit(X.loc[:train_end], y.loc[:train_end], usable, params)
+        split_fc = pd.concat([
+            ml.day_ahead(fitted_train, X, y, days["validation"]),
+            ml.day_ahead(ml.fit(X.loc[:val_end], y.loc[:val_end], usable, params),
+                         X, y, days["test"]),
+        ]).reindex(df.index)
+        wf_fc = pd.concat([
+            ml.day_ahead(ml.fit(X.loc[:f["train_end"]], y.loc[:f["train_end"]], usable, params),
+                         X, y, pd.DatetimeIndex([f["test_start"]]))
+            for _, f in folds.iterrows()]).reindex(df.index)
+        forecasts[name] = (split_fc, wf_fc)
+        if variant == "available":
+            val_rows = X.index[frame["split"].reindex(X.index) == "validation"]
+            imp = ml.importance(fitted_train, X.loc[val_rows], y.loc[val_rows], usable)
+
+    tuning = pd.concat(tuning, ignore_index=True)
+    tuning.to_csv(TABLES / ML_TUNING_NAME, index=False)
+    print("\nPermutation importance, available variant, validation one-step "
+          "(MAE increase, kWh):")
+    print(imp.to_string(float_format="{:.4f}".format))
+    imp.to_csv(TABLES / ML_IMPORTANCE_NAME)
+
+    forecasts[MULTI_OUTPUT_NAME] = multi_output_forecasts(df, y, days, folds)
+    ensure_arma_scores(df)
+    usable_hours = ~frame["outage"]
+    rows = []
+    for unit, group, idx in evaluation_units(df, frame):
+        if "(all" not in unit:
+            continue
+        for name, (split_fc, wf_fc) in forecasts.items():
+            fc = (wf_fc if group == "walk-forward" else split_fc).where(usable_hours)
+            rows.append({"set": group, "model": name,
+                         **score(actual[idx], fc[idx], normaliser)})
+    earlier = pd.read_csv(TABLES / SARIMAX_SCORES_NAME)
+    earlier = earlier[earlier["model"] == SARIMAX_NAME][["set", "model", "MAE_kWh", "nRMSE"]]
+    arima = pd.read_csv(TABLES / ARIMA_SCORES_NAME)
+    arima = arima[arima["source"] != "baseline"][["set", "model", "MAE_kWh", "nRMSE"]]
+    best = baseline_scores_quiet(df)[["set", "model", "MAE_kWh", "nRMSE"]]
+    scores = pd.concat([pd.DataFrame(rows), earlier, arima, best], ignore_index=True)
+    wide = scores.pivot_table(index="model", columns="set", values=["MAE_kWh", "nRMSE"],
+                              sort=False)
+    wide = wide.reindex(columns=pd.MultiIndex.from_product(
+        [["MAE_kWh", "nRMSE"], ["validation", "test", "walk-forward"]]))
+    print(f"\nDay-ahead scores, same protocol (nRMSE = RMSE / {normaliser:.4f} kWh):")
+    print(wide.to_string(float_format="{:.3f}".format))
+    scores.to_csv(TABLES / ML_SCORES_NAME, index=False)
+    out = pd.DataFrame({f"{n} (split)": v[0] for n, v in forecasts.items()}
+                       | {f"{n} (walk-forward)": v[1] for n, v in forecasts.items()})
+    out.insert(0, "Demand", df["Demand"])
+    out.to_csv(DATA_PROCESSED / ML_FORECASTS_NAME)
+    for path in (TABLES / ML_TUNING_NAME, TABLES / ML_IMPORTANCE_NAME,
+                 TABLES / ML_SCORES_NAME, DATA_PROCESSED / ML_FORECASTS_NAME):
+        print(f"Saved {path}")
+    plot_arima_walk_forward(
+        df, {n: forecasts[n][1] for n in (ml.model_name("available"), MULTI_OUTPUT_NAME)},
+        folds, filename=ML_FIGURE,
+        title="Gradient boosting with exogenous inputs vs multi-output ridge, day-ahead")
+    return scores
+
+
+def ml_feature_contributions(df: pd.DataFrame) -> dict:
+    """Improvement per feature for the gradient-boosting model (available
+    weather, settings chosen in step 31), day-ahead under the protocol.
+
+    - Forward addition: from no inputs, add the feature that lowers
+      validation MAE most, one at a time; the gains add up to the full model.
+    - Leave-one-out: drop each feature from the full set; the loss is what
+      only that feature contributes.
+    Choices use validation only; test (fit on train + validation) is reported.
+    """
+    from src import ml_models as ml
+
+    frame = split_frame(df)
+    outage = frame["outage"].reindex(df.index)
+    y = model_series(df["Demand"], outage)
+    usable = (~outage & df["Demand"].notna()).reindex(y.index).fillna(False)
+    actual = df["Demand"].where(~outage)
+    normaliser = training_mean(df["Demand"], frame)
+    ends = {"validation": pd.Timestamp(SPLITS[0][2], tz="UTC"),
+            "test": pd.Timestamp(SPLITS[1][2], tz="UTC")}
+    days = {name: pd.DatetimeIndex(frame.index[frame["split"] == name].floor("D").unique())
+            for name in ends}
+    X = ml.design(y, ml.weather_frame(df, ml.WEATHER_LAG["available"]))
+    tuning = pd.read_csv(TABLES / ML_TUNING_NAME)
+    best = tuning[tuning["variant"] == "available"].iloc[0]
+    params = {"loss": best["loss"], "max_depth": int(best["max_depth"]),
+              "max_iter": int(best["max_iter"]), "learning_rate": float(best["learning_rate"]),
+              "min_samples_leaf": int(best["min_samples_leaf"])}
+    print(f"Settings from step 31: {params}")
+
+    def score_set(columns: list) -> dict:
+        out = {}
+        for name, end in ends.items():
+            if columns:
+                model = ml.fit(X.loc[:end, columns], y.loc[:end], usable, params)
+                fc = ml.day_ahead(model, X[columns], y, days[name])
+            else:
+                median = float(y.loc[:end][usable.loc[:end]].median())
+                idx = pd.DatetimeIndex([d + pd.Timedelta(hours=h)
+                                        for d in days[name] for h in range(24)])
+                fc = pd.Series(median, index=idx)
+            s = score(actual.reindex(fc.index), fc, normaliser)
+            prefix = "" if name == "validation" else "test_"
+            out |= {f"{prefix}MAE_kWh": s["MAE_kWh"], f"{prefix}nRMSE": s["nRMSE"]}
+        return out
+
+    features = list(X.columns)
+    forward = ml.forward_selection(score_set, features)
+    full = score_set(features)
+    loo = pd.DataFrame([{"removed": f, **score_set([c for c in features if c != f])}
+                        for f in features])
+    for m in ("MAE_kWh", "nRMSE", "test_MAE_kWh", "test_nRMSE"):
+        loo[f"loss_{m}"] = loo[m] - full[m]
+    loo = loo.sort_values("loss_MAE_kWh", ascending=False).reset_index(drop=True)
+
+    cols = ["MAE_kWh", "gain_MAE_kWh", "nRMSE", "gain_nRMSE",
+            "test_MAE_kWh", "gain_test_MAE_kWh", "test_nRMSE", "gain_test_nRMSE"]
+    print("\nForward addition (validation decides; gain = drop in error from adding it):")
+    print(forward.set_index(["step", "added"])[cols].to_string(float_format="{:+.4f}".format))
+    print(f"\nLeave-one-out from the full set (full: validation MAE {full['MAE_kWh']:.4f}, "
+          f"nRMSE {full['nRMSE']:.4f}; loss = rise in error without it):")
+    print(loo.set_index("removed")[["loss_MAE_kWh", "loss_nRMSE", "loss_test_MAE_kWh",
+                                    "loss_test_nRMSE"]].to_string(float_format="{:+.4f}".format))
+    forward.to_csv(TABLES / ML_FORWARD_NAME, index=False)
+    loo.to_csv(TABLES / ML_LOO_NAME, index=False)
+    print(f"Saved {TABLES / ML_FORWARD_NAME}\nSaved {TABLES / ML_LOO_NAME}")
+    return {"forward": forward, "leave_one_out": loo}
+
+
+def ml_model_vs_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Where the ML gain came from: model family x loss on the same 9 inputs.
+
+    Linear vs gradient boosting, each with squared and absolute loss, all
+    forecast day-ahead (recursive) under the protocol: fit on train for
+    validation, on train + validation for test. Boosting uses the depth,
+    trees and learning rate chosen in step 31 with each loss.
+    """
+    from src import ml_models as ml
+
+    frame = split_frame(df)
+    outage = frame["outage"].reindex(df.index)
+    y = model_series(df["Demand"], outage)
+    usable = (~outage & df["Demand"].notna()).reindex(y.index).fillna(False)
+    actual = df["Demand"].where(~outage)
+    normaliser = training_mean(df["Demand"], frame)
+    ends = {"validation": pd.Timestamp(SPLITS[0][2], tz="UTC"),
+            "test": pd.Timestamp(SPLITS[1][2], tz="UTC")}
+    days = {name: pd.DatetimeIndex(frame.index[frame["split"] == name].floor("D").unique())
+            for name in ends}
+    X = ml.design(y, ml.weather_frame(df, ml.WEATHER_LAG["available"]))
+    best = pd.read_csv(TABLES / ML_TUNING_NAME)
+    best = best[best["variant"] == "available"].iloc[0]
+    tree = {"max_depth": int(best["max_depth"]), "max_iter": int(best["max_iter"]),
+            "learning_rate": float(best["learning_rate"]),
+            "min_samples_leaf": int(best["min_samples_leaf"])}
+
+    rows = []
+    for family in ("Linear", "Gradient boosting"):
+        for loss in ("squared_error", "absolute_error"):
+            row = {"model": family, "loss": loss}
+            for name, end in ends.items():
+                if family == "Linear":
+                    model = ml.fit_linear(X.loc[:end], y.loc[:end], usable, loss)
+                else:
+                    model = ml.fit(X.loc[:end], y.loc[:end], usable, {"loss": loss, **tree})
+                fc = ml.day_ahead(model, X, y, days[name])
+                s = score(actual.reindex(fc.index), fc, normaliser)
+                row |= {f"{name}_MAE_kWh": s["MAE_kWh"], f"{name}_nRMSE": s["nRMSE"]}
+            rows.append(row)
+    table = pd.DataFrame(rows)
+    ridge = pd.read_csv(TABLES / ML_SCORES_NAME)
+    ridge = ridge[ridge["model"] == MULTI_OUTPUT_NAME].set_index("set")
+    table.loc[len(table)] = {"model": MULTI_OUTPUT_NAME + ", reference", "loss": "squared_error",
+                             **{f"{n}_{m}": ridge.loc[n, m] for n in ends
+                                for m in ("MAE_kWh", "nRMSE")}}
+    print("Same 9 inputs, day-ahead (nRMSE = RMSE / {:.4f} kWh):".format(normaliser))
+    print(table.set_index(["model", "loss"]).to_string(float_format="{:.3f}".format))
+
+    v = table.set_index(["model", "loss"])["validation_MAE_kWh"]
+    forward = pd.read_csv(TABLES / ML_FORWARD_NAME).set_index("added")["MAE_kWh"]
+    print("\nValidation MAE, where the change from the multi-output ridge comes from:")
+    print(f"  loss, linear   (squared -> absolute): "
+          f"{v[('Linear', 'absolute_error')] - v[('Linear', 'squared_error')]:+.3f}")
+    print(f"  loss, boosting (squared -> absolute): "
+          f"{v[('Gradient boosting', 'absolute_error')] - v[('Gradient boosting', 'squared_error')]:+.3f}")
+    print(f"  trees vs linear, squared loss: "
+          f"{v[('Gradient boosting', 'squared_error')] - v[('Linear', 'squared_error')]:+.3f}")
+    print(f"  trees vs linear, absolute loss: "
+          f"{v[('Gradient boosting', 'absolute_error')] - v[('Linear', 'absolute_error')]:+.3f}")
+    print(f"  features: linear on 9 inputs vs multi-output ridge: "
+          f"{v[('Linear', 'squared_error')] - v[(MULTI_OUTPUT_NAME + ', reference', 'squared_error')]:+.3f}")
+    print(f"  features: boosting, inputs after y_lag_24h + hour (forward addition): "
+          f"{forward.iloc[-1] - forward['hour']:+.3f}")
+    table.to_csv(TABLES / ML_MODEL_VS_FEATURES_NAME, index=False)
+    print(f"Saved {TABLES / ML_MODEL_VS_FEATURES_NAME}")
+    return table
+
+
 def error_by_horizon(df: pd.DataFrame) -> pd.DataFrame:
     """Error over the 24 forecast steps: multi-output vs recursive.
 
@@ -2209,6 +2483,18 @@ def main() -> int:
     print("STEP 30 — multi-output training window: all days vs recent windows")
     compare_training_windows(df)
     print("Compared training windows on validation\n")
+
+    print("STEP 31 — ML model with exogenous inputs: gradient boosting, day-ahead")
+    train_ml_model(df)
+    print("Trained and scored the gradient-boosting model\n")
+
+    print("STEP 32 — improvement per feature: forward addition and leave-one-out")
+    ml_feature_contributions(df)
+    print("Measured each feature's contribution\n")
+
+    print("STEP 33 — where the ML gain came from: model family x loss on the same inputs")
+    ml_model_vs_features(df)
+    print("Separated the model, loss and feature contributions\n")
 
     return 0
 

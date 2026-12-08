@@ -45,3 +45,44 @@ def setup_notebook():
     plt.rcParams["axes.grid"] = True
     plt.rcParams["axes.spines.top"] = False
     plt.rcParams["axes.spines.right"] = False
+
+
+def show(*names):
+    """Display saved figures inline in a notebook."""
+    from IPython.display import Image, display
+
+    for name in names:
+        display(Image(filename=str(FIGURES / name)))
+
+
+def start_notebook():
+    """Shared first cell of every part notebook.
+
+    Makes the project root the working directory, fixes the seeds, prints the
+    package versions and loads the training file, so each notebook runs on
+    its own. Returns the `main` module (as `project`) and the training data.
+    """
+    import os
+    import platform
+    import warnings
+
+    import matplotlib
+    import numpy
+    import pandas
+    import scipy
+    import sklearn
+    import statsmodels
+
+    os.chdir(PROJECT_ROOT)
+    warnings.filterwarnings("ignore")  # statsmodels convergence chatter; results are unaffected
+    set_seeds()
+    import main as project
+
+    print(f"Project root: {PROJECT_ROOT}")
+    print(f"Random seed: {SEED}")
+    print("Python", platform.python_version())
+    for module in (numpy, pandas, scipy, statsmodels, sklearn, matplotlib):
+        print(f"{module.__name__:12s} {module.__version__}")
+    df = project.load_training()
+    print(f"Loaded {project.TRAINING_FILE}: {df.shape[0]:,} rows x {df.shape[1]} columns")
+    return project, df
