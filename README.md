@@ -24,16 +24,16 @@ The project conclusions are at the end of notebook 9.
 | 4 | [`04_features.ipynb`](notebooks/04_features.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/04_features.ipynb) | Lag, calendar and weather features; availability at prediction time; feature ranking |
 | 5 | [`05_evaluation_protocol.ipynb`](notebooks/05_evaluation_protocol.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/05_evaluation_protocol.ipynb) | Evaluation protocol (time-ordered split, walk-forward), MAE and nRMSE, baselines |
 | 6 | [`06_arma_models.ipynb`](notebooks/06_arma_models.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/06_arma_models.ipynb) | Stationarity (ADF + KPSS), ACF/PACF, ARMA-family models, SARIMAX with hour of day |
-| 7 | [`07_forecast_week.ipynb`](notebooks/07_forecast_week.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/07_forecast_week.ipynb) | Out-of-sample rolling 7-day forecast (recursive and multi-output), error by horizon, 80 % prediction intervals |
+| 7 | [`07_forecast_week.ipynb`](notebooks/07_forecast_week.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/07_forecast_week.ipynb) | Out-of-sample rolling 7-day forecast with the Task 8 and Task 9 models (recursive) and the multi-output ridge, error by horizon, best model vs seasonal naive per day, 80 % prediction intervals |
 | 8 | [`08_ml_model.ipynb`](notebooks/08_ml_model.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/08_ml_model.ipynb) | ML model with exogenous inputs (gradient boosting): tuning, improvement per feature, failed configuration, model vs features |
 | 9 | [`09_storage_optimization.ipynb`](notebooks/09_storage_optimization.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/09_storage_optimization.ipynb) | From forecast to decision: cost-optimal 24 h battery schedule (Pyomo MILP), PV low vs high, cost of the forecast error, lower RMSE vs better decision; project conclusions |
 
 Main results: the gradient-boosting model (Part 8) has the lowest MAE of all models (validation 0.186 kWh, test
 0.155 kWh, against 0.221 / 0.187 for the multi-output ridge), but on nRMSE it does not beat the ridge (validation
 0.648 vs 0.647). Its gain comes mostly from the absolute-error loss combined with trees, not from new features; of the
-weather, only the 24 h-lagged temperature helps, a little. On the out-of-sample week (1–7 July 2014) it also beats the
-ridge (MAE 0.142 vs 0.200 kWh, nRMSE 0.520 vs 0.541); both lose to "same hour yesterday" on 4–6 July, when the
-household appears to have been away. In the battery optimisation (Part 9), the gradient-boosting forecast error costs
+weather, only the 24 h-lagged temperature helps, a little. In the forecasting pipeline (Part 7) it is the best model, fixed on
+validation: on the out-of-sample week (1–7 July 2014) it has the lowest nRMSE of all forecasts (0.520; ridge 0.541,
+SARIMAX 0.557) but loses to "same hour yesterday" on 4–6 July, when the household appears to have been away. In the battery optimisation (Part 9), the gradient-boosting forecast error costs
 the household 2.5–2.9 cents on 8 July, about 11–15 % of what the battery saves, and in a third of model pairs a lower
 RMSE gave a costlier battery decision.
 

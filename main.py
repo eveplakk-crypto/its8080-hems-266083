@@ -77,6 +77,12 @@ COLOR_PRICE = "#4a3aa7"
 DECOMPOSITION_NAME = "266083_demand_decomposition.csv"
 DECOMPOSITION_FIGURE = "demand_decomposition.png"
 DECOMPOSITION_ZOOM_FIGURE = "demand_decomposition_2014-01-13_26.png"
+CLASSICAL_NAME = "266083_demand_classical_decomposition.csv"
+CLASSICAL_INDEX_NAME = "266083_classical_seasonal_index.csv"
+CLASSICAL_MONTHLY_NAME = "266083_classical_monthly_seasonality.csv"
+CLASSICAL_FIGURE = "demand_classical_decomposition.png"
+CLASSICAL_ZOOM_FIGURE = "demand_classical_decomposition_2014-01-13_26.png"
+CLASSICAL_SEASONAL_FIGURE = "demand_classical_seasonal_index_by_month.png"
 ZOOM_START = "2014-01-13 00:00"
 ZOOM_END = "2014-01-26 23:59"
 
@@ -449,6 +455,100 @@ def plot_pv_demand_price(df: pd.DataFrame,
     fig.suptitle("PV, demand and price — 3–5 December 2013 (EET, UTC+2)")
 
     out = FIGURES / FIGURE_NAME
+    fig.savefig(out)
+    plt.close(fig)
+    print(f"Saved figure to {out}")
+    return out
+
+
+def classical_decomposition(df: pd.DataFrame) -> dict:
+    """Task 2.1: classical additive decomposition of Demand, step by step,
+    with the period-24 seasonal index, monthly strength (Task 2.2) and the
+    variance carried by each component (Task 2.4)."""
+    from src.decomposition import (CLASSICAL_PERIOD, classical_decompose,
+                                   monthly_seasonality)
+    components, index = classical_decompose(df["Demand"])
+    m = CLASSICAL_PERIOD
+    valid = components.dropna(subset=["Tt"])
+    t = pd.Timestamp("2014-01-15 18:00", tz="UTC")
+    row = components.loc[t]
+    print(f"Classical additive decomposition, period m = {m} h (the daily cycle)")
+    print(f"Step 1  trend Tt = 2 x {m} centred moving average; the first and last {m // 2} hours "
+          f"have no full window ({components['Tt'].isna().sum()} hours left without Tt)")
+    print(f"Step 2  detrended Dt = Yt - Tt")
+    print(f"Step 3  seasonal index = mean of Dt at each hour of day over "
+          f"{int(index['cycles'].min())}-{int(index['cycles'].max())} days, centred to sum to 0 "
+          f"(raw indices summed to {index['raw_mean_Dt'].sum():+.4f} before centring)")
+    print(f"Step 4  St = the index repeated every day; Step 5  Rt = Yt - Tt - St")
+    print(f"Example, {t:%d %b %Y %H:%M}: Yt {row['Yt']:.3f} = Tt {row['Tt']:.3f} "
+          f"+ St {row['St']:+.3f} + Rt {row['Rt']:+.3f} kWh")
+    print(f"Filled hours (missing timestamp, interpolated): "
+          f"{list(components.index[components['filled']])}")
+    print("\nSeasonal index by hour of day (kWh):")
+    print(index["seasonal_index"].round(3).to_frame().T.to_string())
+
+    shares = variance_shares(valid)
+    mstl = decompose(df["Demand"])
+    weekly, _ = classical_decompose(df["Demand"], period=168)
+    comparison = pd.DataFrame({
+        f"classical, m = {m} h": [*variance_shares(valid), seasonal_strength(valid),
+                                  trend_strength(valid)],
+        "classical, m = 168 h (check)": [*variance_shares(weekly.dropna(subset=["Tt"])),
+                                         seasonal_strength(weekly.dropna(subset=["Tt"])),
+                                         trend_strength(weekly.dropna(subset=["Tt"]))],
+        "MSTL, 24 h + 168 h": [*variance_shares(mstl), seasonal_strength(mstl),
+                               trend_strength(mstl)],
+    }, index=["Var(Tt)/Var(Yt)", "Var(St)/Var(Yt)", "Var(Rt)/Var(Yt)", "seasonal strength Fs",
+              "trend strength Ft"])
+    print("\nVariance carried by each component (share of Var(Yt)) and strengths:")
+    print(comparison.to_string(float_format="{:.3f}".format))
+    print(f"Component summary, classical (kWh):")
+    print(valid[["Yt", "Tt", "St", "Rt"]].describe().round(3).to_string())
+
+    monthly = monthly_seasonality(components)
+    print("\nStrength of the daily cycle by month:")
+    print(monthly.to_string(float_format="{:.3f}".format))
+    top = monthly["daily_swing_kWh"].sort_values(ascending=False)
+    print(f"Strongest daily cycle: {', '.join(top.index[:4])}; weakest: "
+          f"{', '.join(top.index[-2:])}")
+
+    components.to_csv(DATA_PROCESSED / CLASSICAL_NAME)
+    index.to_csv(TABLES / CLASSICAL_INDEX_NAME)
+    monthly.to_csv(TABLES / CLASSICAL_MONTHLY_NAME)
+    for path in (DATA_PROCESSED / CLASSICAL_NAME, TABLES / CLASSICAL_INDEX_NAME,
+                 TABLES / CLASSICAL_MONTHLY_NAME):
+        print(f"Saved {path}")
+    plot_decomposition(components, CLASSICAL_FIGURE,
+                       f"Classical additive decomposition (m = {m} h), Jul 2013 – Jun 2014 (EET, UTC+2)")
+    plot_decomposition(components.loc[ZOOM_START:ZOOM_END], CLASSICAL_ZOOM_FIGURE,
+                       f"Classical additive decomposition (m = {m} h), 13–26 January 2014 (EET, UTC+2)")
+    plot_classical_seasonality(index, monthly)
+    return {"components": components, "index": index, "monthly": monthly,
+            "comparison": comparison}
+
+
+def plot_classical_seasonality(index: pd.DataFrame, monthly: pd.DataFrame):
+    """Left: the seasonal index by hour. Right: the daily swing of the
+    detrended demand in each month."""
+    setup_notebook()
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.2),
+                                      gridspec_kw={"width_ratios": [1, 1.2]})
+    left.bar(index.index, index["seasonal_index"], color=COLOR_DEMAND)
+    left.axhline(0, color="#52514e", linewidth=0.8)
+    left.set_xticks(range(0, 24, 3))
+    left.set_xlabel("hour of day (EET, UTC+2)")
+    left.set_ylabel("seasonal index St (kWh)")
+    left.set_title("Seasonal index: mean detrended demand by hour", loc="left", fontsize=10)
+    labels = [pd.Timestamp(m + "-01").strftime("%b\n%Y") if m.endswith("-07") or m.endswith("-01")
+              else pd.Timestamp(m + "-01").strftime("%b") for m in monthly.index]
+    right.bar(range(len(monthly)), monthly["daily_swing_kWh"], color=COLOR_DEMAND)
+    right.set_xticks(range(len(monthly)), labels)
+    right.set_ylabel("daily swing of detrended demand (kWh)")
+    right.set_title("How strong the daily cycle is, by month (max − min of the mean day)",
+                    loc="left", fontsize=10)
+    fig.suptitle("Classical decomposition: the daily seasonal pattern")
+    fig.tight_layout()
+    out = FIGURES / CLASSICAL_SEASONAL_FIGURE
     fig.savefig(out)
     plt.close(fig)
     print(f"Saved figure to {out}")
@@ -2861,6 +2961,10 @@ def main() -> int:
     print("STEP 4 — plot")
     figure_path = plot_pv_demand_price(df)
     print(f"Plotted pv, Demand and Price to {figure_path.name}\n")
+
+    print("STEP 5a — classical additive decomposition of Demand (step by step)")
+    classical_decomposition(df)
+    print("Decomposed Demand with the classical method\n")
 
     print("STEP 5 — decompose Demand")
     components = decompose_demand(df)

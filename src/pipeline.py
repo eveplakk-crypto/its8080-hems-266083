@@ -8,11 +8,19 @@
           outage hours (zero demand on 2014-03-03 14:00–18:00) and missing
           timestamps set to missing, then filled by linear interpolation for
           the model input. Every filled hour is logged.
-3. Models two multi-step strategies:
-          - RECURSIVE: SARIMAX(0,1,2)(1,0,0)24 with hour of day (23 dummies),
-            one one-step model iterated 24 times on its own forecasts;
+3. Models the Task 8 and Task 9 models in their best configuration, plus
+          the multi-output ridge:
+          - RECURSIVE, statistical (Task 8): SARIMAX(0,1,2)(1,0,0)24 with hour
+            of day (23 dummies), one one-step model iterated 24 times on its
+            own forecasts;
+          - RECURSIVE, machine learning (Task 9): gradient boosting on lagged
+            demand, calendar and 24 h-lagged weather (src/ml_models.py, the
+            settings chosen on validation in Task 9), iterated the same way;
           - MULTI-OUTPUT: ridge regression predicting all 24 hours of day D
             at once from the 24 hours of day D-1 (src/multi_output.py).
+          The best model is fixed BEFORE the week is scored, on validation:
+          gradient boosting (validation MAE 0.186 vs 0.221 for the ridge,
+          nRMSE 0.648 vs 0.647, a tie).
 4. Forecast rolling, day by day: for each day D both models are refitted on
           all cleaned demand up to 23:00 on day D-1, then the 24 hours of
           day D are forecast at 00:00 on day D (24 h horizon, 0 h lead time).
@@ -30,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from src.arima_models import day_ahead, fit, hour_dummies
+from src import ml_models
 from src import multi_output
 from src.baselines import all_baselines
 from src.config import DATA_PROCESSED, DATA_RAW, FIGURES, TABLES
@@ -52,6 +61,11 @@ STEP_SCORES_NAME = "266083_forecast_week_error_by_step.csv"
 STEP_FIGURE_NAME = "forecast_week_error_by_step.png"
 DAILY_VS_SN_NAME = "266083_forecast_week_best_vs_seasonal_naive.csv"
 SEASONAL_NAIVE = "Seasonal naive 24 h"
+GB_NAME = "Gradient boosting (Task 9)"
+#: Fixed on validation before the week is scored (lower validation MAE).
+BEST_MODEL = GB_NAME
+DAILY_VS_SN_RIDGE_NAME = "266083_forecast_week_ridge_vs_seasonal_naive.csv"
+MODEL_COLORS = {GB_NAME: "#d1495b", multi_output.MODEL_NAME: "#1baf7a", MODEL_NAME: "#eb6834"}
 
 INTERVALS_NAME = "266083_forecast_week_intervals.csv"
 INTERVAL_OFFSETS_NAME = "266083_interval_width_by_step.csv"
@@ -129,6 +143,30 @@ def rolling_forecast(history: pd.Series, actual: pd.Series) -> pd.Series:
     return pd.concat(pieces).rename(MODEL_NAME)
 
 
+def gradient_boosting_rolling(train_raw: pd.DataFrame, week_raw: pd.DataFrame,
+                              y_train: pd.Series, y_week: pd.Series) -> pd.Series:
+    """Day-by-day forecasts of the Task 9 gradient-boosting model.
+
+    For each day D the model is refitted on every hour up to 23:00 on day
+    D-1 and forecasts the 24 hours of D recursively at 00:00. Its weather
+    input is lagged 24 h, so it is known at 00:00 for the whole day.
+    Missing and outage hours are never training targets.
+    """
+    observed = pd.concat([y_train, y_week])
+    y = model_input(observed)
+    temperature = pd.concat([train_raw["Temperature"], week_raw["Temperature"]])
+    X = ml_models.design(y, ml_models.weather_frame(temperature.to_frame(),
+                                                    ml_models.WEATHER_LAG["available"]))
+    usable = observed.notna()
+    pieces = []
+    for day in pd.DatetimeIndex(y_week.index.floor("D").unique()):
+        end = day - pd.Timedelta(hours=1)
+        model = ml_models.fit(X.loc[:end], y.loc[:end], usable, ml_models.SELECTED)
+        pieces.append(ml_models.day_ahead(model, X, y, pd.DatetimeIndex([day])))
+        print(f"  forecast {day:%a %d %b %Y} from data up to {end:%d %b %H:%M}")
+    return pd.concat(pieces).rename(GB_NAME)
+
+
 # --- 5. evaluate -------------------------------------------------------------
 
 def evaluate(actual: pd.Series, forecasts: pd.DataFrame, normaliser: float) -> pd.DataFrame:
@@ -148,12 +186,12 @@ def evaluate(actual: pd.Series, forecasts: pd.DataFrame, normaliser: float) -> p
 def error_by_step(actual: pd.Series, forecasts: pd.DataFrame,
                   normaliser: float) -> pd.DataFrame:
     """MAE and nRMSE for each horizon step h = 1..24 over the forecast days,
-    for the multi-output forecast and the four Task 7 baselines only.
+    for the three models and the four Task 7 baselines.
 
     Every forecast is issued at 00:00, so step h covers clock hour h-1.
     Each step is scored on one value per day (7 values for the week).
     """
-    forecasts = forecasts[[multi_output.MODEL_NAME, *TASK7_BASELINES]]
+    forecasts = forecasts[[GB_NAME, multi_output.MODEL_NAME, MODEL_NAME, *TASK7_BASELINES]]
     step = pd.Series(actual.index.hour + 1, index=actual.index, name="h")
     errors = forecasts.sub(actual, axis=0)
     mae = errors.abs().groupby(step).mean()
@@ -166,8 +204,9 @@ def error_by_step(actual: pd.Series, forecasts: pd.DataFrame,
 
 
 def best_vs_seasonal_naive(actual: pd.Series, forecasts: pd.DataFrame, history: pd.Series,
-                           normaliser: float) -> pd.DataFrame:
-    """For each day: did the best model (multi-output) beat the seasonal naive?
+                           normaliser: float, model_name: str = BEST_MODEL) -> pd.DataFrame:
+    """For each day: did the model (by default the best one, fixed on
+    validation) beat the seasonal naive?
 
     Also returns the facts used to explain each day: the day's mean and peak
     demand, the same for the day before (what the seasonal naive copies), and
@@ -178,7 +217,7 @@ def best_vs_seasonal_naive(actual: pd.Series, forecasts: pd.DataFrame, history: 
     for day, today in actual.groupby(actual.index.floor("D")):
         idx = today.index
         yesterday = full.loc[day - pd.Timedelta(days=1):day - pd.Timedelta(hours=1)]
-        model = forecasts.loc[idx, multi_output.MODEL_NAME]
+        model = forecasts.loc[idx, model_name]
         naive = forecasts.loc[idx, SEASONAL_NAIVE]
         m, n = score(today, model, normaliser), score(today, naive, normaliser)
         rows.append({
@@ -264,13 +303,15 @@ def plot_error_by_step(table: pd.DataFrame) -> Path:
     for name, color in zip(TASK7_BASELINES, BASELINE_COLORS):
         ax.plot(mae.index, mae[name], color=color, linewidth=1.2, linestyle="--",
                 marker="o", markersize=3, label=f"baseline: {name}")
-    ax.plot(mae.index, mae[multi_output.MODEL_NAME], color="#1baf7a", linewidth=2.6,
-            marker="o", markersize=5, label=f"forecast: {multi_output.MODEL_NAME}")
+    for name in (GB_NAME, multi_output.MODEL_NAME, MODEL_NAME):
+        ax.plot(mae.index, mae[name], color=MODEL_COLORS[name],
+                linewidth=2.6 if name == BEST_MODEL else 1.8, marker="o",
+                markersize=5 if name == BEST_MODEL else 3, label=f"forecast: {name}")
     ax.set_ylabel("MAE (kWh)")
     ax.set_ylim(0, mae.max().max() * 1.4)
     ax.legend(loc="upper right", fontsize=8.5, ncol=2)
-    ax.set_title("Multi-output forecast vs the four Task 7 baselines; the curve follows "
-                 "the time of day, not the distance ahead", loc="left", fontsize=10)
+    ax.set_title("Three models vs the four Task 7 baselines; the curves follow the time of "
+                 "day, not the distance ahead", loc="left", fontsize=10)
     ax_sd.bar(table.index, table[("actual", "std_kWh")], color="#0b0b0b", width=0.6)
     ax_sd.set_ylabel("actual demand\nstd across days\n(kWh)")
     ax_sd.set_xticks(table.index)
@@ -293,13 +334,14 @@ def plot(actual: pd.Series, forecasts: pd.DataFrame, scores: pd.DataFrame) -> Pa
     from src.config import setup_notebook
     setup_notebook()
     week = scores[scores["period"].str.startswith("week")].set_index("forecast")
-    models = [multi_output.MODEL_NAME, MODEL_NAME]
+    models = [GB_NAME, multi_output.MODEL_NAME, MODEL_NAME]
     best_baseline = week.drop(index=models)["MAE_kWh"].idxmin()
 
-    fig, ax = plt.subplots(figsize=(12, 4.8))
+    fig, ax = plt.subplots(figsize=(12, 5.2))
     ax.plot(actual.index, actual, color="#0b0b0b", linewidth=1.3, label="actual demand")
-    for name, color in zip(models, ("#1baf7a", "#eb6834")):
-        ax.plot(forecasts.index, forecasts[name], color=color, linewidth=2,
+    for name in models:
+        ax.plot(forecasts.index, forecasts[name], color=MODEL_COLORS[name],
+                linewidth=2.2 if name == BEST_MODEL else 1.5,
                 label=f"{name} (MAE {week.loc[name, 'MAE_kWh']:.3f}, "
                       f"nRMSE {week.loc[name, 'nRMSE']:.3f})")
     ax.plot(forecasts.index, forecasts[best_baseline], color="#2a78d6", linewidth=1.2,
@@ -345,10 +387,12 @@ def run() -> pd.DataFrame:
     model = rolling_forecast(model_input(y_train), model_input(y_week))
     print(f"3–4. Multi-output: {multi_output.MODEL_NAME}, rolling day-by-day forecast")
     mimo = multi_output.rolling_forecast(model_input(y_train), model_input(y_week))
+    print(f"3–4. Recursive: {GB_NAME}, rolling day-by-day forecast")
+    gb = gradient_boosting_rolling(train_raw, week_raw, y_train, y_week)
 
     combined = pd.concat([model_input(y_train), model_input(y_week)])
     baselines = all_baselines(combined).loc[y_week.index]
-    forecasts = pd.concat([mimo, model, baselines], axis=1)
+    forecasts = pd.concat([gb, mimo, model, baselines], axis=1)
     forecasts.insert(0, "actual", y_week)
 
     print("5. Evaluate")
@@ -366,8 +410,17 @@ def run() -> pd.DataFrame:
 
     daily = best_vs_seasonal_naive(y_week, forecasts.drop(columns="actual"),
                                    model_input(y_train), normaliser)
-    print(f"\nBest model ({multi_output.MODEL_NAME}) vs {SEASONAL_NAIVE}, per day:")
+    print(f"\nBest model ({BEST_MODEL}, fixed on validation) vs {SEASONAL_NAIVE}, per day:")
     print(daily.to_string(float_format="{:.3f}".format))
+    print(f"Beat the seasonal naive on {int(daily['beat_on_MAE'].sum())} of 7 days on MAE, "
+          f"{int(daily['beat_on_nRMSE'].sum())} of 7 on nRMSE")
+    ridge_daily = best_vs_seasonal_naive(y_week, forecasts.drop(columns="actual"),
+                                         model_input(y_train), normaliser,
+                                         model_name=multi_output.MODEL_NAME)
+    print(f"For reference, {multi_output.MODEL_NAME}: beat it on "
+          f"{int(ridge_daily['beat_on_MAE'].sum())} of 7 days on MAE, "
+          f"{int(ridge_daily['beat_on_nRMSE'].sum())} of 7 on nRMSE")
+    ridge_daily.to_csv(TABLES / DAILY_VS_SN_RIDGE_NAME)
 
     offsets = calibrate_intervals(train_raw)
     bands = multi_output.interval(forecasts[multi_output.MODEL_NAME], offsets)

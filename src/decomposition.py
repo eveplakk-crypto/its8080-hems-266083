@@ -69,3 +69,70 @@ def trend_strength(components: pd.DataFrame) -> float:
     """Ft = max(0, 1 - Var(Rt) / Var(Tt + Rt))."""
     deseasoned = components["Tt"] + components["Rt"]
     return max(0.0, 1 - components["Rt"].var() / deseasoned.var())
+
+
+# --- classical additive decomposition (Task 2.1) -----------------------------
+#: One seasonal period for the classical method: the daily cycle (24 h), the
+#: dominant one in the autocorrelation. A weekly period (168 h) was checked
+#: and adds little seasonal variance.
+CLASSICAL_PERIOD = 24
+
+
+def centred_moving_average(series: pd.Series, period: int) -> pd.Series:
+    """Step 1, trend: the 2 x m centred moving average for an even period m.
+
+    T_t = (0.5 y_{t-m/2} + y_{t-m/2+1} + ... + y_{t+m/2-1} + 0.5 y_{t+m/2}) / m,
+    so every hour of the cycle gets equal weight and the window is centred on
+    t. The first and last m/2 hours have no full window and stay missing.
+    """
+    import numpy as np
+    weights = np.r_[0.5, np.ones(period - 1), 0.5] / period
+    return series.rolling(period + 1, center=True).apply(lambda w: float(w @ weights), raw=True)
+
+
+def classical_decompose(series: pd.Series, period: int = CLASSICAL_PERIOD
+                        ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Classical additive decomposition, Yt = Tt + St + Rt, step by step.
+
+    1. Tt: 2 x m centred moving average (removes the cycle of length m).
+    2. Dt = Yt - Tt: the detrended series.
+    3. Seasonal index: the mean of Dt at each position in the cycle (hour of
+       day for m = 24), then centred so the m indices sum to zero.
+    4. St: the seasonal index repeated for every cycle.
+    5. Rt = Yt - Tt - St.
+
+    Returns the components (with Dt and a `filled` flag) and a table of the
+    seasonal index (raw mean, centred index, number of cycles averaged).
+    """
+    regular, filled_at = regular_hourly(series)
+    trend = centred_moving_average(regular, period)
+    detrended = regular - trend
+    position = regular.index.hour if period == 24 else (
+        regular.index.dayofweek * 24 + regular.index.hour)
+    grouped = detrended.groupby(position)
+    index = pd.DataFrame({"raw_mean_Dt": grouped.mean(), "cycles": grouped.count()})
+    index["seasonal_index"] = index["raw_mean_Dt"] - index["raw_mean_Dt"].mean()
+    index.index.name = "hour" if period == 24 else "hour_of_week"
+    seasonal = pd.Series(index["seasonal_index"].reindex(position).to_numpy(), index=regular.index)
+    out = pd.DataFrame({"Yt": regular, "Tt": trend, "Dt": detrended, "St": seasonal,
+                        "Rt": regular - trend - seasonal})
+    out["filled"] = out.index.isin(filled_at)
+    out.index.name = series.index.name
+    return out, index
+
+
+def monthly_seasonality(components: pd.DataFrame) -> pd.DataFrame:
+    """How strong the daily cycle is in each month.
+
+    - daily_swing_kWh: max - min of the month's mean detrended profile by hour;
+    - Fs: seasonal strength within the month, 1 - Var(Rt) / Var(St + Rt);
+    - mean_demand_kWh for context.
+    """
+    c = components.dropna(subset=["Tt"])
+    rows = {}
+    for month, g in c.groupby(c.index.strftime("%Y-%m")):
+        profile = g["Dt"].groupby(g.index.hour).mean()
+        rows[month] = {"daily_swing_kWh": profile.max() - profile.min(),
+                       "Fs": max(0.0, 1 - g["Rt"].var() / (g["St"] + g["Rt"]).var()),
+                       "mean_demand_kWh": g["Yt"].mean()}
+    return pd.DataFrame(rows).T
