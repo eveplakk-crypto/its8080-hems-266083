@@ -1,9 +1,16 @@
 """Missing-value handling for pv_mod1: deletion, univariate and multivariate.
 
+Every method fills pv_mod1 from **pv_mod1 alone**: its own observed values at
+other hours, plus the hour of day and day of year read from the timestamp.
+No other column or file is an input: not `pv`, not pv_mod2 / pv_mod3, not the
+weather. The multivariate methods are multivariate in pv_mod1's own history
+(previous and next hour, same hour yesterday and tomorrow).
+
 pv_mod1 is equal to the complete `pv` column wherever it is present, so `pv`
-holds the true value behind every gap. It is used only to score the methods
-and is never an input to any of them. The other modules (pv_mod2, pv_mod3)
-are left out as inputs for the same reason: they are copies of the target.
+holds the true value behind every gap. It is used only to score the methods.
+`sun_down` (from `pv` and radiation) is likewise a scoring reference, used
+only for the impossible-value check and the plots; the night rule inside the
+live methods is learnt from pv_mod1 only (`night_from_pv_mod1`).
 """
 
 import numpy as np
@@ -16,13 +23,15 @@ from sklearn.preprocessing import StandardScaler
 TARGET = "pv_mod1"
 TRUTH = "pv"
 
-#: Observed weather columns used by the multivariate methods.
-#: Shortwave_radiation is left out: it is missing for 81 % of hours.
-WEATHER = [
-    "direct_radiation (W/m²)", "diffuse_radiation (W/m²)",
-    "direct_normal_irradiance (W/m²)", "Temperature", "Cloud_cover (%)",
-    "Cloud_cover_low (%)", "Cloud_cover_mid (%)", "Cloud_cover_high (%)",
-]
+#: pv_mod1 at other hours, used by the offline multivariate methods
+#: (name -> shift in hours; negative = a later hour).
+OWN_HOURS_OFFLINE = {"prev_1h": 1, "next_1h": -1, "prev_24h": 24, "next_24h": -24}
+#: Past hours only, for the live model.
+OWN_LAGS_LIVE = [1, 2, 24, 48]
+#: Live night rule: the same hour on the last 14 days was always 0 (at least
+#: 7 of them observed).
+NIGHT_WINDOW_DAYS = 14
+NIGHT_MIN_OBSERVED = 7
 
 RANDOM_STATE = 0
 
@@ -36,9 +45,21 @@ def time_features(index: pd.DatetimeIndex) -> pd.DataFrame:
                         index=index)
 
 
+def shifted(series: pd.Series, hours: int) -> pd.Series:
+    """Value `hours` earlier (negative: later), by timestamp, not by row."""
+    return series.shift(hours, freq="h").reindex(series.index)
+
+
 def design_matrix(df: pd.DataFrame) -> pd.DataFrame:
-    """Target plus weather and time features, in that column order."""
-    return pd.concat([df[[TARGET] + WEATHER], time_features(df.index)], axis=1)
+    """pv_mod1, pv_mod1 at the neighbouring hours and days, and time features.
+
+    Everything comes from pv_mod1 and its timestamps. Where a neighbour is
+    itself a gap it stays missing; the imputers handle that.
+    """
+    s = df[TARGET]
+    own = pd.DataFrame({f"{TARGET}_{name}": shifted(s, h)
+                        for name, h in OWN_HOURS_OFFLINE.items()}, index=df.index)
+    return pd.concat([s, own, time_features(df.index)], axis=1)
 
 
 # --- deletion ---------------------------------------------------------------
@@ -64,10 +85,11 @@ def linear_interpolation(df: pd.DataFrame) -> pd.Series:
 # --- multivariate -----------------------------------------------------------
 
 def knn_imputation(df: pd.DataFrame, k: int = 5) -> pd.Series:
-    """Mean of the k hours with the most similar weather and time of day/year.
+    """Mean of the k hours whose neighbouring pv_mod1 values and time of
+    day/year are most similar.
 
-    Features are standardised first so radiation (hundreds of W/m²) does not
-    swamp the time features; the target is put back on its own scale after.
+    Features are standardised first so PV (up to ~5 kWh) and the time
+    features weigh alike; the target is put back on its own scale after.
     """
     X = design_matrix(df)
     scaler = StandardScaler()
@@ -80,8 +102,10 @@ def knn_imputation(df: pd.DataFrame, k: int = 5) -> pd.Series:
 def mice_imputation(df: pd.DataFrame) -> pd.Series:
     """Iterative (MICE-style) imputation with a tree model for each column.
 
-    Trees are used instead of the default linear model because PV is
-    non-linear in radiation and is zero for every night hour.
+    The columns are pv_mod1 and its own neighbouring hours and days, so each
+    is filled from the others. Trees are used instead of the default linear
+    model because PV is zero for every night hour and its link to the
+    neighbouring hours depends on the time of day.
     """
     X = design_matrix(df)
     imputer = IterativeImputer(
@@ -129,12 +153,11 @@ def evaluate(df: pd.DataFrame, results: dict) -> pd.DataFrame:
 
 
 def sun_down(df: pd.DataFrame) -> pd.Series:
-    """Hours when the sun is down: radiation is 0 and, in that month, no day
-    ever recorded PV at that hour of day.
+    """REFERENCE for scoring only: hours when the sun is down, i.e. radiation
+    is 0 and, in that month, the true `pv` was never above 0 at that hour.
 
-    Both conditions are taken from the data, so no site location is assumed.
-    This is a stand-in for solar position: a live system would compute sun
-    elevation from the site coordinates, which is known in advance.
+    Uses `pv` and radiation, so it is never an input to any imputation; it
+    serves the impossible-value check and the plots.
     """
     radiation = df["direct_radiation (W/m²)"] + df["diffuse_radiation (W/m²)"]
     never_produces = (df[TRUTH].groupby([df.index.month, df.index.hour])
@@ -191,15 +214,19 @@ def live_hour_mean(df: pd.DataFrame) -> pd.Series:
     return s.fillna(past)
 
 
-def live_weather_model(df: pd.DataFrame, min_train_hours: int = 24 * 7) -> pd.Series:
-    """Extra Trees on weather and time features, retrained at the start of
-    each month on all earlier hours only.
+def live_own_history_model(df: pd.DataFrame, min_train_hours: int = 24 * 7) -> pd.Series:
+    """Extra Trees on pv_mod1's own past (1, 2, 24 and 48 hours earlier) and
+    time features, retrained at the start of each month on earlier hours only.
 
-    Until enough history exists (the first month), gaps fall back to the
-    same hour on the last observed day.
+    The lags come from the last observed value at or before each lagged hour,
+    so nothing after hour t is used. Until enough history exists (the first
+    month), gaps fall back to the same hour on the last observed day.
     """
     s = df[TARGET]
-    X = pd.concat([df[WEATHER], time_features(df.index)], axis=1)
+    known = s.ffill()
+    X = pd.concat([pd.DataFrame({f"{TARGET}_lag_{k}h": shifted(known, k) for k in OWN_LAGS_LIVE},
+                                index=df.index),
+                   time_features(df.index)], axis=1)
     month = df.index.tz_convert(None).to_period("M")
     predicted = pd.Series(np.nan, index=df.index)
     for period in month.unique():
@@ -215,10 +242,20 @@ def live_weather_model(df: pd.DataFrame, min_train_hours: int = 24 * 7) -> pd.Se
     return s.fillna(predicted).fillna(live_same_hour(df))
 
 
+def night_from_pv_mod1(df: pd.DataFrame) -> pd.Series:
+    """Night, learnt live from pv_mod1 only: at this hour of day, every
+    observed pv_mod1 value of the last 14 days was 0 (at least 7 observed)."""
+    s = df[TARGET]
+    past_max = s.groupby(df.index.hour).transform(
+        lambda x: x.shift(1).rolling(NIGHT_WINDOW_DAYS, min_periods=NIGHT_MIN_OBSERVED).max())
+    return (past_max == 0).rename("night")
+
+
 def with_sun_down_rule(df: pd.DataFrame, series: pd.Series) -> pd.Series:
-    """Set filled values to 0 wherever the sun is down."""
+    """Set filled values to 0 in hours that pv_mod1's own recent history
+    marks as night."""
     filled = series.copy()
-    filled[df[TARGET].isna() & sun_down(df)] = 0.0
+    filled[df[TARGET].isna() & night_from_pv_mod1(df)] = 0.0
     return filled
 
 
@@ -226,7 +263,7 @@ LIVE_METHODS = {
     "Forward fill": ("Univariate", live_forward_fill),
     "Same hour, last observed day": ("Univariate", live_same_hour),
     "Past mean at this hour": ("Univariate", live_hour_mean),
-    "Weather model, past data only": ("Multivariate", live_weather_model),
+    "Own-history model, past data only": ("Multivariate", live_own_history_model),
 }
 
 
