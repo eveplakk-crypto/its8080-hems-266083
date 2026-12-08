@@ -4,6 +4,12 @@ ITS8080 Energy Data Science project. One household with rooftop PV: hourly elect
 weather from 1 July 2013 to 7 July 2014. The project goes from data cleaning to a **day-ahead forecast of hourly
 demand** that a home energy management system (battery + PV) could plan with.
 
+**Time axis.** The site is in Tallinn. The files label every timestamp `+00:00`, but checked against the sun, the
+household data (demand, PV, price) is on **Estonian winter time, UTC+2, all year**, and each label is the start of
+its hour. All times in the project are given in this clock (EET, UTC+2). The weather from 1 January 2014 on was
+delivered one hour late (UTC+3); `src/timeaxis.py` moves it onto the household clock when the files are loaded
+(notebook 01).
+
 ## Notebooks
 
 One notebook per part, in `notebooks/`. Each one runs on its own: it loads the training data itself, and the only
@@ -22,13 +28,14 @@ The project conclusions are at the end of notebook 9.
 | 8 | [`08_ml_model.ipynb`](notebooks/08_ml_model.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/08_ml_model.ipynb) | ML model with exogenous inputs (gradient boosting): tuning, improvement per feature, failed configuration, model vs features |
 | 9 | [`09_storage_optimization.ipynb`](notebooks/09_storage_optimization.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/09_storage_optimization.ipynb) | From forecast to decision: cost-optimal 24 h battery schedule (Pyomo MILP), PV low vs high, cost of the forecast error, lower RMSE vs better decision; project conclusions |
 
-Main results: the gradient-boosting model (Part 8) has the lowest MAE of all models (validation 0.185 kWh, test
-0.155 kWh, against 0.221 / 0.187 for the multi-output ridge), but on nRMSE it only ties the ridge (validation 0.645 vs
-0.647). Its gain comes mostly from the absolute-error loss combined with trees, not from new features; weather adds
-nothing in April–June. The out-of-sample week was forecast with the multi-output ridge (nRMSE 0.541), which loses to
-"same hour yesterday" on 4–6 July 2014, when the household appears to have been away. In the battery optimisation
-(Part 9), the gradient-boosting forecast error costs the household 2.3–2.5 cents on 8 July, about 10–13 % of what the
-battery saves, and in a third of model pairs a lower RMSE gave a costlier battery decision.
+Main results: the gradient-boosting model (Part 8) has the lowest MAE of all models (validation 0.186 kWh, test
+0.155 kWh, against 0.221 / 0.187 for the multi-output ridge), but on nRMSE it does not beat the ridge (validation
+0.648 vs 0.647). Its gain comes mostly from the absolute-error loss combined with trees, not from new features; of the
+weather, only the 24 h-lagged temperature helps, a little. On the out-of-sample week (1–7 July 2014) it also beats the
+ridge (MAE 0.142 vs 0.200 kWh, nRMSE 0.520 vs 0.541); both lose to "same hour yesterday" on 4–6 July, when the
+household appears to have been away. In the battery optimisation (Part 9), the gradient-boosting forecast error costs
+the household 2.5–2.9 cents on 8 July, about 11–15 % of what the battery saves, and in a third of model pairs a lower
+RMSE gave a costlier battery decision.
 
 ## Run it
 

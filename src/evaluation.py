@@ -12,7 +12,7 @@ import pandas as pd
 
 DEMAND = "Demand"
 
-#: (name, first hour, last hour) of each set, inclusive, in UTC.
+#: (name, first hour, last hour) of each set, inclusive, in file time (EET, UTC+2).
 SPLITS = [
     ("train", "2013-07-01 00:00", "2014-03-31 23:00"),
     ("validation", "2014-04-01 00:00", "2014-05-31 23:00"),

@@ -1,7 +1,7 @@
 """Typical demand profiles: hour-of-day statistics grouped by day type.
 
-Hours and days are taken from the UTC index as-is. Weekday vs weekend is
-therefore split on UTC calendar days, not local time.
+Hours and days are taken from the index as-is: Estonian winter time (UTC+2)
+all year, so in summer they run one hour behind the local clock.
 """
 
 import pandas as pd

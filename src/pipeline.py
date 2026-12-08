@@ -4,7 +4,7 @@
 
 1. Load   data/raw/266083_training.csv (history) and 266083_forecast.csv
           (the 7 days to forecast, 1–7 Jul 2014).
-2. Clean  the same rules for both files: hourly UTC grid, no duplicates,
+2. Clean  the same rules for both files: hourly grid, no duplicates,
           outage hours (zero demand on 2014-03-03 14:00–18:00) and missing
           timestamps set to missing, then filled by linear interpolation for
           the model input. Every filled hour is logged.
@@ -69,10 +69,10 @@ BASELINE_COLORS = ["#2a78d6", "#eda100", "#9a6fd0", "#4a3aa7"]
 # --- 1. load -----------------------------------------------------------------
 
 def load(filename: str) -> pd.DataFrame:
-    """Raw file, indexed by UTC timestamp, columns as in the file."""
-    df = pd.read_csv(DATA_RAW / filename)
-    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-    return df.set_index("timestamp").sort_index()
+    """Raw file indexed by its timestamp labels (EET, UTC+2), with the 2014
+    weather moved onto the household clock (src/timeaxis.py)."""
+    from src.timeaxis import load as load_aligned
+    return load_aligned(filename)
 
 
 # --- 2. clean ----------------------------------------------------------------
@@ -312,7 +312,7 @@ def plot(actual: pd.Series, forecasts: pd.DataFrame, scores: pd.DataFrame) -> Pa
     ax.legend(loc="upper left", fontsize=9)
     ax.xaxis.set_major_locator(mdates.DayLocator(tz="UTC"))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%a\n%d %b", tz="UTC"))
-    ax.set_xlabel("each day forecast at 00:00 from data up to 23:00 the day before (UTC)")
+    ax.set_xlabel("each day forecast at 00:00 from data up to 23:00 the day before (EET, UTC+2)")
     fig.suptitle("Out-of-sample rolling forecast, 1–7 July 2014 (24 h horizon, 0 h lead time)")
     out = FIGURES / FIGURE_NAME
     fig.savefig(out)

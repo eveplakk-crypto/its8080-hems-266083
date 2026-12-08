@@ -45,7 +45,7 @@ Visualisation   ███──────────────────�
 
 ## The three datasets
 
-| File | Rows | Period (UTC) | Role in the project |
+| File | Rows | Period (EET, UTC+2) | Role in the project |
 |---|---|---|---|
 | `266083_training.csv` | 8,759 | 2013-07-01 → 2014-06-30, hourly | Fit and validate everything |
 | `266083_forecast.csv` | 168 | 2014-07-01 → 2014-07-07 | Hold-out week: score demand and PV forecasts |
@@ -90,7 +90,7 @@ The two objectives are:
 - **Decomposition: non-robust MSTL** (daily + weekly, additive). Demand spikes are real consumption. The robust fit down-weights them, which pulls the trend down to the median and leaves residuals averaging +0.089 kWh instead of 0. The trade-off: the spikes it absorbs into St leave some residual autocorrelation at lags 24 and 168 (−0.26 and −0.20). The forecasting model has to handle that.
 
 **Open points to settle from the brief**
-- **Country and time zone.** Estonia (Europe/Tallinn).
+- **Country and time zone.** Settled: Tallinn, Estonia (59.44° N, 24.75° E). The household timestamps are Estonian winter time (UTC+2) all year, although the files label them `+00:00` (checked against the sun, notebook 01).
 - **What `Price` is.** It could be a retail import price or a spot price. Also, is export paid, and at what rate? This sets the value of sending PV to the grid.
 - **Battery details.** Efficiency, allowed state-of-charge range, and the starting and ending state of charge for the 24 h run.
 
@@ -100,7 +100,7 @@ The two objectives are:
 
 **Done**
 - All three CSVs are in `data/raw/`, untouched, and git-ignored.
-- `load_training()` in `main.py` parses the timestamps as UTC.
+- `load_training()` in `main.py` and `load()` in `src/pipeline.py` read the files through `src/timeaxis.py`: the household timestamps are kept as written (EET, UTC+2), and the weather from 2014 on is moved one hour earlier onto the same clock.
 
 **To do**
 - Loaders for `forecast` and `optimization`. They must handle the different column sets, and `pv_low` / `pv_high` in place of `pv`.
@@ -112,8 +112,8 @@ The two objectives are:
 ## 3. Data Cleaning
 
 **Done (Tasks 1–2)**
-- **Missing row:** `2013-12-31 23:00` is missing, a row rather than a `NaN`. The series is reindexed onto a full 8,760-hour grid and that hour is interpolated only where a method needs no gaps. It is flagged in the `filled` column of the decomposition output.
-- **Time index:** sorted, no duplicates, UTC. Daylight-saving time is not an issue in UTC (`time_index_audit.md`).
+- **Missing row:** `2013-12-31 23:00` is missing, a row rather than a `NaN`. It sits exactly where the weather clock jumps from UTC+2 to UTC+3, so it is most likely an artefact of joining the weather blocks. The series is reindexed onto a full 8,760-hour grid and that hour is interpolated only where a method needs no gaps. It is flagged in the `filled` column of the decomposition output.
+- **Time index:** sorted, no duplicates. The labels are Estonian winter time (UTC+2) all year, never summer time, so the clock changes leave no gaps or doubled hours. The household itself lives on the local clock: after the autumn change its routine sits one hour later on this axis (no shift was detected in spring). No evaluated period contains a clock change.
 - **Data dictionary:** `outputs/tables/266083_training_data_dictionary.csv`.
 
 **Observations that still need a cleaning decision**
@@ -122,7 +122,7 @@ The two objectives are:
 |---|---|---|
 | `Shortwave_radiation` is 81% missing | 1,664 of 8,759 rows present | Drop it; use `direct_radiation` + `diffuse_radiation` (complete) |
 | `pv_mod1–3` have 5–6% missing | Wherever present, each equals `pv` exactly (r = 1.0) | Treat them as redundant copies; model `pv` only. Note that the modules are not independent measurements. |
-| `pv` > 0 while radiation = 0 | 91 hours | Check for a timestamp offset between the PV and weather sources, e.g. by lagging PV against radiation. Fix before any PV model. |
+| `pv` > 0 while radiation = 0 | 91 hours | **Resolved:** the weather from 1 Jan 2014 on is one hour late (UTC+3 instead of UTC+2) in all three files. `src/timeaxis.py` moves it one hour earlier; afterwards PV, radiation and the sun at Tallinn agree in every month (notebook 01). |
 | Five hours of zero demand in a row | 2014-03-03 14:00–18:00 | Probably a metering outage. Flag it, and exclude it from training and evaluation rather than learning it as demand. |
 | `Price` = 0 in 12 hours | Data dictionary | Check whether these are genuine (spot prices can reach 0) or missing values |
 | Demand spikes 2–4 kWh/h | Isolated hours all year | Keep them: they are real consumption. Decide how they are treated in the loss function (Modelling). |
@@ -224,7 +224,7 @@ The two objectives are:
   - one set per PV scenario.
 - **Summary figure for the business case:** cost and self-consumption for each strategy.
 
-Conventions already in use (keep them): UTC axes labelled as such, one y-axis per panel, fixed categorical colours, figures saved from `main.py` into `outputs/figures/`.
+Conventions already in use (keep them): time axes labelled "EET, UTC+2", one y-axis per panel, fixed categorical colours, figures saved from `main.py` into `outputs/figures/`.
 
 ---
 
@@ -272,7 +272,7 @@ Therefore, although considerable effort will be needed for cleaning and understa
    - **The test week is summer, and training has only one July,** which itself contains 11 vacancy days. That leaves little representative data for the test period.
 
 2. **PV data quality and modelling: medium effort, with a risk that must be cleared early.**
-   - There are 91 hours with PV output at zero radiation, and PV vs radiation correlates at only 0.67. Both point to a timestamp offset between sources.
+   - There are 91 hours with PV output at zero radiation, and PV vs radiation correlates at only 0.67. Both pointed to a timestamp offset between sources: resolved, the 2014 weather was one hour late.
    - This must be fixed before any PV model is trusted.
    - Once aligned, PV should be much easier to predict than demand, because it is driven by radiation, not behaviour.
 

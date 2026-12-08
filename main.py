@@ -242,15 +242,44 @@ SERIES_PANELS = [
 ]
 
 def load_training(filename: str = TRAINING_FILE) -> pd.DataFrame:
-    """Load the hourly training set, indexed by UTC-aware timestamp.
+    """Load the hourly training set, indexed by its timestamp labels.
 
-    Columns are kept exactly as they appear in the file, and missing
-    values are left in place.
+    The labels are kept as written (pandas shows them as UTC; they are
+    Estonian winter time, UTC+2, see src/timeaxis.py). The weather columns
+    from 2014 on are moved one hour earlier onto the household clock. Other
+    values and missing values are left as in the file.
     """
-    path = DATA_RAW / filename
-    df = pd.read_csv(path)
-    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-    return df.set_index("timestamp")
+    from src.timeaxis import load
+    return load(filename)
+
+TIME_AXIS_NAME = "266083_time_axis_check.csv"
+
+
+def check_time_axis() -> pd.DataFrame:
+    """Which clock are the timestamps on? Checked against the sun at Tallinn.
+
+    For each file and month, the shift s is fitted for which 'PV > 0' and
+    'radiation > 0' best match 'sun above the horizon', label t covering true
+    UTC [t + s, t + s + 1). s = -2 h means the labels are UTC+2.
+    """
+    from src import timeaxis as ta
+    table = ta.clock_check()
+    print(f"Site: Tallinn ({ta.SITE_LAT} N, {ta.SITE_LON} E). Fitted clock shift (h); "
+          "-2 = labels are UTC+2:")
+    print(table.to_string(index=False, float_format="{:.3f}".format))
+    winter = table[table["month"].isin(["2013-10", "2013-11", "2013-12", "2014-01", "2014-02",
+                                         "2014-03"])]
+    print(f"\nPV, Oct-Mar (sharpest months): shift {winter['PV_clock_shift_h'].median():+.2f} h "
+          "-> household data on UTC+2, no summer time")
+    raw = table.groupby(table["month"] >= "2014-01")["weather_raw_shift_h"].median()
+    print(f"Weather as delivered: {raw[False]:+.2f} h in 2013, {raw[True]:+.2f} h from 2014 "
+          "-> the 2014 weather is one hour late")
+    print(f"Weather after alignment: median {table['weather_aligned_shift_h'].median():+.2f} h "
+          f"in every period (agreement {table['weather_aligned_agreement'].min():.1%} or better)")
+    table.to_csv(TABLES / TIME_AXIS_NAME, index=False)
+    print(f"Saved {TABLES / TIME_AXIS_NAME}")
+    return table
+
 
 def summarize(df: pd.DataFrame) -> None:
     """Print shape, index range, dtypes, missing counts and head."""
@@ -384,7 +413,7 @@ def plot_pv_demand_price(df: pd.DataFrame,
                          end: str = WINDOW_END):
     """Plot pv, Demand and Price over a window, in two stacked panels.
 
-    The window is sliced from the existing UTC index. Nothing is resampled,
+    The window is sliced from the existing index (EET, UTC+2). Nothing is resampled,
     filled or interpolated; missing values are left as visible gaps.
     """
     setup_notebook()
@@ -410,14 +439,14 @@ def plot_pv_demand_price(df: pd.DataFrame,
 
     ax_price.plot(window.index, window["Price"], color=COLOR_PRICE)
     ax_price.set_ylabel("€/kWh")
-    ax_price.set_xlabel("time (UTC)")
+    ax_price.set_xlabel("time (EET, UTC+2)")
 
     ax_price.xaxis.set_major_locator(mdates.DayLocator(tz="UTC"))
     ax_price.xaxis.set_major_formatter(mdates.DateFormatter("%d %b", tz="UTC"))
     ax_price.xaxis.set_minor_locator(
         mdates.HourLocator(byhour=range(0, 24, 6), tz="UTC"))
 
-    fig.suptitle("PV, demand and price — 3–5 December 2013 (UTC)")
+    fig.suptitle("PV, demand and price — 3–5 December 2013 (EET, UTC+2)")
 
     out = FIGURES / FIGURE_NAME
     fig.savefig(out)
@@ -450,9 +479,9 @@ def decompose_demand(df: pd.DataFrame) -> pd.DataFrame:
     print(f"\nSaved components to {out}")
 
     plot_decomposition(components, DECOMPOSITION_FIGURE,
-                       "Demand decomposition, Jul 2013 – Jun 2014 (UTC)")
+                       "Demand decomposition, Jul 2013 – Jun 2014 (EET, UTC+2)")
     plot_decomposition(components.loc[ZOOM_START:ZOOM_END], DECOMPOSITION_ZOOM_FIGURE,
-                       "Demand decomposition, 13–26 January 2014 (UTC)")
+                       "Demand decomposition, 13–26 January 2014 (EET, UTC+2)")
     return components
 
 
@@ -467,7 +496,7 @@ def plot_decomposition(components: pd.DataFrame, filename: str, title: str):
         ax.set_ylabel(f"{label}\n(kWh)")
         if col in ("St", "Rt"):
             ax.axhline(0, color="#888888", linewidth=0.8)
-    axes[-1].set_xlabel("time (UTC)")
+    axes[-1].set_xlabel("time (EET, UTC+2)")
     fig.suptitle(title)
     out = FIGURES / filename
     fig.savefig(out)
@@ -483,7 +512,7 @@ def demand_profiles(df: pd.DataFrame) -> pd.DataFrame:
 
     wide = profiles.pivot_table(index="hour", columns="group", values="mean")
     wide = wide[["All days", "Weekday", "Weekend", *SEASON_ORDER]]
-    print("Mean demand by hour of day (kWh, hours in UTC):")
+    print("Mean demand by hour of day (kWh, hours in EET, UTC+2):")
     print(wide.round(3).to_string())
 
     daily = wide.sum()
@@ -555,7 +584,7 @@ def plot_profiles(profiles: pd.DataFrame):
         ax.set_xticks(range(0, 24, 3))
         ax.set_xticklabels([f"{h:02d}" for h in range(0, 24, 3)])
         ax.set_xlim(0, 26)
-        ax.set_xlabel("hour of day (UTC)")
+        ax.set_xlabel("hour of day (EET, UTC+2)")
         ax.set_ylim(bottom=0)
 
     fig.suptitle("Typical demand profiles, Jul 2013 – Jun 2014")
@@ -581,7 +610,7 @@ def summarize_demand_pv_price(df: pd.DataFrame) -> pd.DataFrame:
     print("\nMonthly summary:")
     print(monthly.round(3).to_string())
 
-    print("\nMean by hour of day (UTC):")
+    print("\nMean by hour of day (EET, UTC+2):")
     print(hourly.round(3).to_string())
 
     TABLES.mkdir(parents=True, exist_ok=True)
@@ -608,7 +637,7 @@ def plot_timeseries(df: pd.DataFrame):
     axes[0].legend(loc="upper right", fontsize=9)
     axes[-1].xaxis.set_major_locator(mdates.MonthLocator(tz="UTC"))
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%b\n%Y", tz="UTC"))
-    axes[-1].set_xlabel("time (UTC)")
+    axes[-1].set_xlabel("time (EET, UTC+2)")
     fig.suptitle("Demand, PV and price, hourly, Jul 2013 – Jun 2014")
     out = FIGURES / TIMESERIES_FIGURE
     fig.savefig(out)
@@ -733,7 +762,7 @@ def plot_demand_vs_pv(df: pd.DataFrame):
 
     ax_price.xaxis.set_major_locator(mdates.MonthLocator(tz="UTC"))
     ax_price.xaxis.set_major_formatter(mdates.DateFormatter("%b\n%Y", tz="UTC"))
-    ax_price.set_xlabel("date (UTC)")
+    ax_price.set_xlabel("date (EET, UTC+2)")
     fig.suptitle("Demand, PV and price, Jul 2013 – Jun 2014 (from hourly data)")
     out = FIGURES / BALANCE_FIGURE
     fig.savefig(out)
@@ -844,7 +873,7 @@ def plot_imputation(df: pd.DataFrame, results: dict):
     ax.legend(loc="upper left", ncol=3, fontsize=9)
     ax.xaxis.set_major_locator(mdates.DayLocator(tz="UTC"))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b", tz="UTC"))
-    ax.set_xlabel("time (UTC)")
+    ax.set_xlabel("time (EET, UTC+2)")
     fig.suptitle(f"Imputed values for the gaps in {TARGET}, 14–19 July 2013")
     out = FIGURES / IMPUTATION_FIGURE
     fig.savefig(out)
@@ -900,8 +929,8 @@ def plot_interpolation_cases(df: pd.DataFrame,
 
     axes[0, 0].legend(loc="upper left", fontsize=8)
     axes[0, 1].legend(loc="upper left", fontsize=8)
-    axes[-1, 0].set_xlabel("time (UTC); grey band = missing hour")
-    axes[-1, 1].set_xlabel("time (UTC)")
+    axes[-1, 0].set_xlabel("time (EET, UTC+2); grey band = missing hour")
+    axes[-1, 1].set_xlabel("time (EET, UTC+2)")
     fig.suptitle(f"{TARGET} before and after linear interpolation — "
                  "six representative gaps", y=1.0)
     fig.tight_layout()
@@ -960,14 +989,14 @@ def plot_impossible_values(df: pd.DataFrame, results: dict,
                    edgecolor="white", linewidth=1.5, label="imputed value")
         ax.scatter([t], [window.loc[t, TRUTH]], marker="x", color="#0b0b0b",
                    s=60, zorder=4, label="true value (pv)")
-        ax.set_title(f"{method}: {t:%d %b %Y %H:%M} UTC → {filled[t]:.3f} kWh\n"
+        ax.set_title(f"{method}: {t:%d %b %Y %H:%M} EET → {filled[t]:.3f} kWh\n"
                      f"radiation {radiation[t]:.0f} W/m², true PV {window.loc[t, TRUTH]:.3f}",
                      loc="left", fontsize=10)
         ax.set_ylim(bottom=0)
         ax.margins(y=0.2)
         ax.xaxis.set_major_locator(mdates.HourLocator(interval=2, tz="UTC"))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz="UTC"))
-        ax.set_xlabel("time (UTC); grey = sun down")
+        ax.set_xlabel("time (EET, UTC+2); grey = sun down")
     axes[0].set_ylabel("PV (kWh)")
     for ax in axes:
         ax.legend(loc="upper left", fontsize=8)
@@ -1090,7 +1119,7 @@ def plot_demand_heatmap(df: pd.DataFrame):
     ax.set_xticklabels([f"{h:02d}" for h in range(24)], fontsize=8)
     ax.set_yticks(range(len(grid)))
     ax.set_yticklabels([f"{n}  ({round(temps[m]) + 0:+d} °C)" for n, m in zip(month_names, grid.index)])
-    ax.set_xlabel("hour of day (UTC)")
+    ax.set_xlabel("hour of day (EET, UTC+2)")
     ax.set_ylabel("month (average temperature)")
     ax.grid(False)
     for spine in ax.spines.values():
@@ -1436,7 +1465,7 @@ def plot_split(df: pd.DataFrame, frame: pd.DataFrame):
     ax.set_ylim(0, daily.max() * 1.6)
     ax.xaxis.set_major_locator(mdates.MonthLocator(tz="UTC"))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b\n%Y", tz="UTC"))
-    ax.set_xlabel("date (UTC)")
+    ax.set_xlabel("date (EET, UTC+2)")
     ax.grid(axis="x", visible=False)
     fig.suptitle("Train / validation / test split in time order: 9 / 2 / 1 months")
     out = FIGURES / SPLIT_FIGURE
@@ -1478,7 +1507,7 @@ def plot_walk_forward(df: pd.DataFrame, folds: pd.DataFrame):
     ax.set_xlim(view_start, view_end)
     ax.xaxis.set_major_locator(mdates.DayLocator(tz="UTC"))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d\n%b", tz="UTC"))
-    ax.set_xlabel("date (UTC); training continues back to 1 Jul 2013 (cut off on the left)")
+    ax.set_xlabel("date (EET, UTC+2); training continues back to 1 Jul 2013 (cut off on the left)")
     ax.grid(axis="y", visible=False)
     from matplotlib.patches import Patch
     ax.legend(handles=[Patch(color=COLOR_PV, label="training data (all earlier hours)"),
@@ -1606,7 +1635,7 @@ def plot_baselines_walk_forward(df: pd.DataFrame, forecasts: pd.DataFrame):
     axes[0].legend(loc="upper right", fontsize=9, ncol=2)
     axes[-1].xaxis.set_major_locator(mdates.DayLocator(tz="UTC"))
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%a\n%d %b", tz="UTC"))
-    axes[-1].set_xlabel("walk-forward week, one fold per day (UTC)")
+    axes[-1].set_xlabel("walk-forward week, one fold per day (EET, UTC+2)")
     fig.suptitle("Baselines vs actual demand, last week of the training file")
     fig.tight_layout()
     out = FIGURES / BASELINES_FIGURE
@@ -2245,6 +2274,164 @@ def ml_model_vs_features(df: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
+def _ml_setup(df: pd.DataFrame) -> dict:
+    """Shared inputs for the Part 8 diagnostics (available-weather design)."""
+    from src import ml_models as ml
+    frame = split_frame(df)
+    outage = frame["outage"].reindex(df.index)
+    y = model_series(df["Demand"], outage)
+    return {
+        "ml": ml, "frame": frame, "y": y,
+        "usable": (~outage & df["Demand"].notna()).reindex(y.index).fillna(False),
+        "actual": df["Demand"].where(~outage), "normaliser": training_mean(df["Demand"], frame),
+        "X": ml.design(y, ml.weather_frame(df, ml.WEATHER_LAG["available"])),
+        "ends": {"validation": pd.Timestamp(SPLITS[0][2], tz="UTC"),
+                 "test": pd.Timestamp(SPLITS[1][2], tz="UTC")},
+        "days": {n: pd.DatetimeIndex(frame.index[frame["split"] == n].floor("D").unique())
+                 for n in ("validation", "test")},
+    }
+
+
+def ml_harmful_features(df: pd.DataFrame) -> dict:
+    """Mechanisms behind the features that made the model worse (step 32b).
+
+    - y_mean_24h vs nRMSE: forecasts on the top 5 % demand hours, and where
+      the squared error moves, when it is added to [y_lag_24h, hour] (test).
+    - y_lag_168h: hours whose week-old value falls on an absent day, and
+      their share of the change in absolute error when it is added to the
+      forward-addition set before it.
+    - Weather: share of all tree splits in the full model (train + validation).
+    """
+    from src.evaluation import absent_days
+    c = _ml_setup(df)
+    ml, X, y, usable, actual = c["ml"], c["X"], c["y"], c["usable"], c["actual"]
+    forward = pd.read_csv(TABLES / ML_FORWARD_NAME)
+    order = list(forward["added"].iloc[1:])
+
+    def forecast(cols, name):
+        end = c["ends"][name]
+        model = ml.fit(X.loc[:end, cols], y.loc[:end], usable, ml.SELECTED)
+        return ml.day_ahead(model, X[cols], y, c["days"][name])
+
+    out = {}
+    base = ["y_lag_24h", "hour"]
+    before, after = forecast(base, "test"), forecast(base + ["y_mean_24h"], "test")
+    a = actual.reindex(before.index)
+    top = a >= a.quantile(0.95)
+    d_sq = (after - a) ** 2 - (before - a) ** 2
+    out["y_mean_24h"] = {
+        "sq_error_change_top5pct": float(d_sq[top].sum()),
+        "sq_error_change_other": float(d_sq[~top].sum()),
+        "mean_forecast_top5pct_before": float(before[top].mean()),
+        "mean_forecast_top5pct_after": float(after[top].mean()),
+        "mean_actual_top5pct": float(a[top].mean())}
+    print("y_mean_24h added to [y_lag_24h, hour], test month:")
+    print(f"  top 5 % demand hours: mean forecast {out['y_mean_24h']['mean_forecast_top5pct_before']:.3f}"
+          f" -> {out['y_mean_24h']['mean_forecast_top5pct_after']:.3f} kWh "
+          f"(actual {out['y_mean_24h']['mean_actual_top5pct']:.3f}); squared error "
+          f"{out['y_mean_24h']['sq_error_change_top5pct']:+.2f} there, "
+          f"{out['y_mean_24h']['sq_error_change_other']:+.2f} on all other hours")
+
+    k = order.index("y_lag_168h")
+    prior = order[:k]
+    absent_week_ago = (absent_days(df["Demand"]).shift(168, freq="h")
+                       .reindex(df.index).fillna(False))
+    out["y_lag_168h"] = {}
+    for name in ("validation", "test"):
+        f0, f1 = forecast(prior, name), forecast(prior + ["y_lag_168h"], name)
+        a = actual.reindex(f0.index)
+        hit = absent_week_ago.reindex(f0.index).fillna(False).astype(bool).to_numpy()
+        d_abs = (f1 - a).abs() - (f0 - a).abs()
+        dates = sorted({t.strftime("%d %b") for t in f0.index[hit]})
+        out["y_lag_168h"][name] = {"hours_absent_week_ago": int(hit.sum()),
+                                   "abs_error_change_those_hours": float(d_abs[hit].sum()),
+                                   "abs_error_change_other_hours": float(d_abs[~hit].sum()),
+                                   "dates": dates}
+        print(f"y_lag_168h added after {prior}, {name}: {int(hit.sum())} hours with the week-old "
+              f"hour on an absent day ({', '.join(dates) or 'none'}); summed absolute error "
+              f"{d_abs[hit].sum():+.2f} on those hours, {d_abs[~hit].sum():+.2f} on the others")
+
+    end = c["ends"]["test"]
+    model = ml.fit(X.loc[:end], y.loc[:end], usable, ml.SELECTED)
+    counts = pd.Series(0, index=X.columns, dtype=float)
+    for trees in model._predictors:
+        for tree in trees:
+            nodes = tree.nodes[~tree.nodes["is_leaf"].astype(bool)]
+            counts += np.bincount(nodes["feature_idx"], minlength=len(X.columns))
+    share = (counts / counts.sum()).sort_values(ascending=False)
+    out["split_share"] = share
+    print("Share of all tree splits per feature (full model, train + validation):")
+    print(share.map("{:.0%}".format).to_string())
+    return out
+
+
+def ml_failed_configuration(df: pd.DataFrame) -> pd.DataFrame:
+    """Why squared error, depth 6, 500 trees did worse than expected (step 32c),
+    next to squared error depth 3 / 200 trees and the chosen setting.
+    Validation; models fitted on train. Also checks the recursion code."""
+    c = _ml_setup(df)
+    ml, X, y, usable, actual, norm = (c["ml"], c["X"], c["y"], c["usable"], c["actual"],
+                                      c["normaliser"])
+    end, days = c["ends"]["validation"], c["days"]["validation"]
+    hours = pd.DatetimeIndex([d + pd.Timedelta(hours=h) for d in days for h in range(24)])
+    a = actual.reindex(hours)
+    train_rows = X.loc[:end].index[usable.loc[:end].to_numpy()
+                                   & X.loc[:end].notna().all(axis=1).to_numpy()]
+    nrmse_of = lambda e: float(np.sqrt(np.nanmean(e ** 2))) / norm
+    configs = {"squared, depth 6, 500 trees": {"loss": "squared_error", "max_depth": 6, "max_iter": 500},
+               "squared, depth 3, 200 trees": {"loss": "squared_error", "max_depth": 3, "max_iter": 200},
+               "absolute, depth 6, 200 trees (chosen)": {}}
+    rows, forecasts = {}, {}
+    for name, change in configs.items():
+        model = ml.fit(X.loc[:end], y.loc[:end], usable, {**ml.SELECTED, **change})
+        one_step = pd.Series(model.predict(X.loc[hours]), index=hours)
+        day_ahead = ml.day_ahead(model, X, y, days)
+        forecasts[name] = day_ahead
+        assert np.allclose(day_ahead[day_ahead.index.hour == 0], one_step[one_step.index.hour == 0]), \
+            "recursion: step 1 must equal the one-step forecast"
+        e = day_ahead - a
+        rows[name] = {
+            "train nRMSE, one-step": nrmse_of(pd.Series(model.predict(X.loc[train_rows]),
+                                                         index=train_rows) - y.loc[train_rows]),
+            "validation nRMSE, one-step": nrmse_of(one_step - a),
+            "validation nRMSE, day-ahead": nrmse_of(e),
+            "validation MAE, day-ahead": float(e.abs().mean()),
+            "nRMSE 00:00-01:00": nrmse_of(e[e.index.hour < 2]),
+            "nRMSE 02:00-23:00": nrmse_of(e[e.index.hour >= 2]),
+            "share of hours forecast > 1 kWh": float((day_ahead > 1).mean()),
+            "highest forecast (kWh)": float(day_ahead.max())}
+    table = pd.DataFrame(rows)
+    print("Validation, models fitted on train (nRMSE = RMSE / {:.4f} kWh):".format(norm))
+    print(table.to_string(float_format="{:.3f}".format))
+    print(f"Actual: share of hours > 1 kWh {float((a > 1).mean()):.3f}")
+    bad, good = forecasts["squared, depth 6, 500 trees"], forecasts["absolute, depth 6, 200 trees (chosen)"]
+    peak = bad > 0.9
+    d_sq = (bad - a) ** 2 - (good - a) ** 2
+    after = bad.shift(1) > 0.9
+    print(f"Hours forecast above 0.9 kWh: {int(peak.sum())}, of which actually above 0.9: "
+          f"{int((a[peak] > 0.9).sum())}; extra squared error vs the chosen model: "
+          f"{d_sq[peak].sum():+.2f} on those hours, {d_sq[~peak].sum():+.2f} on all others")
+    print(f"Hour after a forecast above 0.9 kWh: mean forecast {bad[after].mean():.3f} kWh, "
+          f"actual {a[after].mean():.3f}")
+
+    class Truth:      # returns observed demand, so the recursion should rebuild the design
+        def __init__(self, d): self.d, self.h, self.calls = d, 0, []
+        def predict(self, Z):
+            self.calls.append(Z.copy())
+            v = y.reindex([dd + pd.Timedelta(hours=self.h) for dd in self.d]).to_numpy()
+            self.h += 1
+            return v
+    probe = Truth(days[:5])
+    ml.day_ahead(probe, X, y, days[:5])
+    rebuilt = pd.concat(probe.calls, ignore_index=True)
+    expected = pd.concat([X.loc[[d + pd.Timedelta(hours=h) for d in days[:5]]].reset_index(drop=True)
+                          for h in range(24)], ignore_index=True)
+    worst = float((rebuilt - expected).abs().max().max())
+    print(f"Recursion check: with the true values fed back, every input is rebuilt exactly "
+          f"(largest difference {worst:.1e})")
+    return table
+
+
 # --- Task 11: battery optimisation ------------------------------------------
 
 def storage_forecasts(recompute: bool = False) -> pd.DataFrame:
@@ -2341,7 +2528,7 @@ def plot_storage_schedule(plans: dict, actual: pd.Series):
             axes[row, j].axhline(0, color="#52514e", linewidth=0.8)
         axes[4, j].xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 25, 3), tz="UTC"))
         axes[4, j].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz="UTC"))
-        axes[4, j].set_xlabel("8 July 2014 (UTC)")
+        axes[4, j].set_xlabel("8 July 2014 (EET, UTC+2)")
     labels = ["price (c/kWh)", "kW", "grid (kW)\n+ import / − export",
               "battery (kW)\n+ charge / − discharge", "state of charge (kWh)"]
     for row, label in enumerate(labels):
@@ -2515,7 +2702,7 @@ def plot_rmse_vs_decision(fc: pd.DataFrame, plans: dict, case: str):
     bottom.set_title("Battery state of charge each plan follows", loc="left", fontsize=10)
     bottom.xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 25, 3), tz="UTC"))
     bottom.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz="UTC"))
-    bottom.set_xlabel("8 July 2014 (UTC)")
+    bottom.set_xlabel("8 July 2014 (EET, UTC+2)")
     fig.suptitle(f"Lower RMSE, worse decision: {case}")
     fig.tight_layout()
     out = FIGURES / STORAGE_DECISION_FIGURE
@@ -2659,6 +2846,10 @@ def main() -> int:
     df = load_training()
     print(f"Loaded {TRAINING_FILE}: {df.shape[0]:,} rows x {df.shape[1]} columns\n")
 
+    print("STEP 1a — time axis: which clock the timestamps are on")
+    check_time_axis()
+    print("Checked the timestamps against the sun\n")
+
     print("STEP 2 — summary")
     summarize(df)
     print(f"Summarised {df.shape[1]} columns over {len(df):,} rows\n")
@@ -2784,6 +2975,14 @@ def main() -> int:
     print("STEP 32 — improvement per feature: forward addition and leave-one-out")
     ml_feature_contributions(df)
     print("Measured each feature's contribution\n")
+
+    print("STEP 32b — mechanisms behind the features that made the model worse")
+    ml_harmful_features(df)
+    print("Checked the mechanisms\n")
+
+    print("STEP 32c — a configuration that failed: squared error, depth 6, 500 trees")
+    ml_failed_configuration(df)
+    print("Diagnosed the failed configuration\n")
 
     print("STEP 33 — where the ML gain came from: model family x loss on the same inputs")
     ml_model_vs_features(df)

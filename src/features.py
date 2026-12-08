@@ -7,7 +7,7 @@ before the hour being predicted. Every lag is therefore at least 24 h.
 One function builds the features, so training, the forecast week and the
 optimization day are all treated the same way.
 
-Prediction time: the forecast for day D is issued at 00:00 UTC on day D,
+Prediction time: the forecast for day D is issued at 00:00 on day D (EET, UTC+2),
 once the last hour of day D-1 (23:00-24:00) has been metered. Each
 timestamp labels the hour that starts at it, so the value at t is known
 at t + 1 h.

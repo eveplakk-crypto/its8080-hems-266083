@@ -62,7 +62,7 @@ def monthly_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def hourly_means(df: pd.DataFrame, columns=("Demand", "pv", "Price")) -> pd.DataFrame:
-    """Mean of each column by hour of day (UTC), over the whole period."""
+    """Mean of each column by hour of day (EET, UTC+2), over the whole period."""
     table = df[list(columns)].groupby(df.index.hour).mean()
     table.index.name = "hour"
     return table
