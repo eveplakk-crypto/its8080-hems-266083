@@ -56,6 +56,11 @@ GRID = [
 ]
 
 
+#: Settings chosen on validation in step 31 (available-weather variant).
+SELECTED = {"loss": "absolute_error", "max_depth": 6, "max_iter": 200,
+            "learning_rate": 0.05, "min_samples_leaf": 40}
+
+
 def model_name(variant: str) -> str:
     return f"Gradient boosting ({variant})"
 

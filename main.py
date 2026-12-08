@@ -203,6 +203,19 @@ ML_FIGURE = "ml_walk_forward_week.png"
 ML_FORWARD_NAME = "266083_ml_forward_addition.csv"
 ML_LOO_NAME = "266083_ml_leave_one_out.csv"
 ML_MODEL_VS_FEATURES_NAME = "266083_ml_model_vs_features.csv"
+STORAGE_FORECASTS_NAME = "266083_storage_forecasts.csv"
+STORAGE_PLANS_NAME = "266083_storage_plans_8jul.csv"
+STORAGE_PV_NAME = "266083_storage_pv_low_vs_high.csv"
+STORAGE_GAMMA_NAME = "266083_storage_gamma_sensitivity.csv"
+STORAGE_ERROR_COST_NAME = "266083_storage_forecast_error_cost.csv"
+STORAGE_DECISIONS_NAME = "266083_storage_rmse_vs_regret.csv"
+STORAGE_PAIRS_NAME = "266083_storage_lower_rmse_worse_decision.csv"
+STORAGE_SCHEDULE_FIGURE = "storage_schedule_8jul.png"
+STORAGE_DECISION_FIGURE = "storage_rmse_vs_decision_8jul.png"
+#: Fixed colours: PV and demand as in Part 1, grid, battery and SOC from the palette.
+COLOR_GRID = "#1baf7a"
+COLOR_BATTERY = "#eda100"
+COLOR_SOC = "#9a6fd0"
 MULTI_OUTPUT_NAME = "Multi-output ridge (yesterday's 24 h)"
 #: Categorical slots 3 and 4 for the two models; slot 2 is demand.
 MODEL_COLORS = ["#1baf7a", "#eda100"]
@@ -2232,6 +2245,286 @@ def ml_model_vs_features(df: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
+# --- Task 11: battery optimisation ------------------------------------------
+
+def storage_forecasts(recompute: bool = False) -> pd.DataFrame:
+    """Day-ahead demand forecasts for 1-8 July from four models (step 34).
+
+    Each day is forecast at 00:00 from data up to 23:00 the day before, every
+    model refitted daily. Saved, so the later steps reuse them.
+    """
+    from src import storage_study as st
+    path = DATA_PROCESSED / STORAGE_FORECASTS_NAME
+    if path.exists() and not recompute:
+        return pd.read_csv(path, index_col=0, parse_dates=True)
+    import contextlib
+    import io
+    print("Forecasting 1-8 July day by day with 4 models (about 3 minutes)...")
+    with contextlib.redirect_stdout(io.StringIO()):
+        fc = st.forecasts(st.load_all())
+    fc.to_csv(path)
+    errors = fc[st.MODELS].sub(fc["actual"], axis=0)
+    table = pd.DataFrame({
+        "MAE 1-7 Jul": errors.loc[:"2014-07-07"].abs().mean(),
+        "RMSE 1-7 Jul": np.sqrt((errors.loc[:"2014-07-07"] ** 2).mean()),
+        "MAE 8 Jul": errors.loc[st.OPT_DAY].abs().mean(),
+        "RMSE 8 Jul": np.sqrt((errors.loc[st.OPT_DAY] ** 2).mean()),
+        "bias 8 Jul": errors.loc[st.OPT_DAY].mean()})
+    print("Day-ahead demand forecasts (kWh):")
+    print(table.to_string(float_format="{:.3f}".format))
+    print(f"Saved {path}")
+    return fc
+
+
+def optimise_battery() -> dict:
+    """Task 11.1: forecast 8 July with the gradient-boosting model and
+    optimise the battery, for the PV-low and PV-high profiles (step 35)."""
+    from src import optimization as opt
+    from src import storage_study as st
+    fc = storage_forecasts()
+    day = st.load_all()["day"]
+    print(f"Assumptions: SOC {opt.E_MIN_KWH}-{opt.E_MAX_KWH} kWh, start {opt.E_INIT_KWH} kWh, "
+          f"end >= {opt.E_INIT_KWH} kWh; round trip {opt.ROUND_TRIP:.0%} "
+          f"({opt.ETA:.3f} each way); selling price = {opt.GAMMA} x buying price; "
+          "no simultaneous charge/discharge or import/export (binary variables, MILP).")
+    plans = {}
+    for name, col in st.PV_CASES.items():
+        plan, cost = opt.optimise(fc.loc[st.OPT_DAY, st.GB], day[col], day["Price"])
+        plans[name] = plan
+        print(f"\n{name}: planned cost {cost:+.3f} EUR "
+              f"(negative = net income), with the {st.GB} demand forecast")
+        print(plan[["demand_kW", "pv_kW", "price_EUR_per_kWh", "import_kW", "export_kW",
+                    "charge_kW", "discharge_kW", "soc_kWh"]]
+              .set_axis(plan.index.strftime("%H:%M")).to_string(float_format="{:.2f}".format))
+    out = pd.concat(plans, names=["PV case", "timestamp"])
+    out.to_csv(TABLES / STORAGE_PLANS_NAME)
+    print(f"Saved {TABLES / STORAGE_PLANS_NAME}")
+    plot_storage_schedule(plans, fc.loc[st.OPT_DAY, "actual"])
+    return plans
+
+
+def plot_storage_schedule(plans: dict, actual: pd.Series):
+    """Price, demand and PV, grid, battery power and SOC on a shared time
+    axis, PV low (left) and PV high (right)."""
+    from src import optimization as opt
+    setup_notebook()
+    fig, axes = plt.subplots(5, 2, sharex=True, sharey="row", figsize=(13, 11),
+                             gridspec_kw={"height_ratios": [1, 1.4, 1.4, 1.4, 1.4]})
+    for j, (name, plan) in enumerate(plans.items()):
+        x = plan.index
+        ax = axes[0, j]
+        ax.step(x, plan["price_EUR_per_kWh"] * 100, where="post", color=COLOR_PRICE)
+        ax.set_title(f"{name}", loc="left", fontsize=11)
+        ax = axes[1, j]
+        ax.step(x, plan["demand_kW"], where="post", color=COLOR_DEMAND, label="demand forecast")
+        ax.step(x, actual.to_numpy(), where="post", color="#0b0b0b", linewidth=0.9,
+                linestyle="--", label="actual demand")
+        ax.fill_between(x, plan["pv_kW"], step="post", color=COLOR_PV, alpha=0.35, label="PV")
+        ax = axes[2, j]
+        ax.bar(x, plan["import_kW"], width=1 / 24 * 0.85, align="edge", color=COLOR_GRID,
+               label="import")
+        ax.bar(x, -plan["export_kW"], width=1 / 24 * 0.85, align="edge", color=COLOR_GRID,
+               alpha=0.45, label="export")
+        ax = axes[3, j]
+        ax.bar(x, plan["charge_kW"], width=1 / 24 * 0.85, align="edge", color=COLOR_BATTERY,
+               label="charge")
+        ax.bar(x, -plan["discharge_kW"], width=1 / 24 * 0.85, align="edge", color=COLOR_BATTERY,
+               alpha=0.45, label="discharge")
+        ax = axes[4, j]
+        soc_x = x.append(pd.DatetimeIndex([x[-1] + pd.Timedelta(hours=1)]))
+        soc = np.concatenate([[opt.E_INIT_KWH], plan["soc_kWh"].to_numpy()])
+        ax.plot(soc_x, soc, color=COLOR_SOC, marker="o", markersize=3)
+        for level in (opt.E_MIN_KWH, opt.E_MAX_KWH):
+            ax.axhline(level, color="#9b9a97", linewidth=0.8, linestyle=":")
+        ax.axhline(opt.E_INIT_KWH, color="#9b9a97", linewidth=0.8, linestyle="--")
+        for row in (2, 3):
+            axes[row, j].axhline(0, color="#52514e", linewidth=0.8)
+        axes[4, j].xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 25, 3), tz="UTC"))
+        axes[4, j].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz="UTC"))
+        axes[4, j].set_xlabel("8 July 2014 (UTC)")
+    labels = ["price (c/kWh)", "kW", "grid (kW)\n+ import / − export",
+              "battery (kW)\n+ charge / − discharge", "state of charge (kWh)"]
+    for row, label in enumerate(labels):
+        axes[row, 0].set_ylabel(label)
+    for row in (1, 2, 3):
+        axes[row, 1].legend(loc="upper left", fontsize=8, ncol=3)
+    fig.suptitle("Cost-optimal battery schedule for 8 July 2014, gradient-boosting demand forecast\n"
+                 "SOC bounds dotted, start and minimum end level dashed")
+    fig.tight_layout()
+    out = FIGURES / STORAGE_SCHEDULE_FIGURE
+    fig.savefig(out)
+    plt.close(fig)
+    print(f"Saved figure to {out}")
+    return out
+
+
+def compare_pv_cases() -> pd.DataFrame:
+    """Task 11.2: PV low vs PV high, plan made with the forecast and with the
+    actual demand, and the selling-price sensitivity (step 36)."""
+    from src import optimization as opt
+    from src import storage_study as st
+    fc = storage_forecasts()
+    day = st.load_all()["day"]
+    actual = fc.loc[st.OPT_DAY, "actual"]
+    rows = []
+    for name, col in st.PV_CASES.items():
+        pv = day[col]
+        for label, demand in (("forecast (GB)", fc.loc[st.OPT_DAY, st.GB]), ("actual", actual)):
+            plan, cost = opt.optimise(demand, pv, day["Price"])
+            surplus = (plan["pv_kW"] - plan["demand_kW"]).clip(lower=0)
+            from_pv = np.minimum(plan["charge_kW"], surplus)
+            rows.append({
+                "PV case": name, "demand used": label,
+                "PV_kWh": pv.sum(), "demand_kWh": plan["demand_kW"].sum(),
+                "PV_surplus_kWh": surplus.sum(),
+                "charged_from_PV_kWh": from_pv.sum(),
+                "charged_from_grid_kWh": (plan["charge_kW"] - from_pv).sum(),
+                "discharged_kWh": plan["discharge_kW"].sum(),
+                "import_kWh": plan["import_kW"].sum(), "export_kWh": plan["export_kW"].sum(),
+                "SOC_max_kWh": plan["soc_kWh"].max(), "SOC_min_kWh": plan["soc_kWh"].min(),
+                "cost_EUR": cost,
+                "no_battery_cost_EUR": opt.no_battery_cost(demand, pv, day["Price"]),
+            })
+    table = pd.DataFrame(rows)
+    table["battery_saving_EUR"] = table["no_battery_cost_EUR"] - table["cost_EUR"]
+    print("PV low vs PV high, 8 July (energy in kWh, money in EUR):")
+    print(table.set_index(["PV case", "demand used"]).T.to_string(float_format="{:.3f}".format))
+    gamma = st.gamma_sensitivity(actual, day)
+    print("\nSelling price sensitivity, plan with the actual demand "
+          "(gamma = selling / buying price):")
+    print(gamma.set_index(["PV case", "gamma"]).to_string(float_format="{:.3f}".format))
+    table.to_csv(TABLES / STORAGE_PV_NAME, index=False)
+    gamma.to_csv(TABLES / STORAGE_GAMMA_NAME, index=False)
+    print(f"Saved {TABLES / STORAGE_PV_NAME}\nSaved {TABLES / STORAGE_GAMMA_NAME}")
+    return table
+
+
+def forecast_error_cost() -> pd.DataFrame:
+    """Task 11.3: what the gradient-boosting forecast error costs the
+    household on 8 July, in EUR (step 37)."""
+    from src import optimization as opt
+    from src import storage_study as st
+    fc = storage_forecasts()
+    day = st.load_all()["day"]
+    actual = fc.loc[st.OPT_DAY, "actual"]
+    rows = []
+    for name, col in st.PV_CASES.items():
+        pv = day[col]
+        plan, planned = opt.optimise(fc.loc[st.OPT_DAY, st.GB], pv, day["Price"])
+        _, perfect = opt.optimise(actual, pv, day["Price"])
+        real = opt.realised_cost(plan, actual)
+        rows.append({"PV case": name,
+                     "A_planned_with_forecast_EUR": planned,
+                     "B_optimal_with_actual_EUR": perfect,
+                     "C_forecast_plan_actually_paid_EUR": real["cost_EUR"],
+                     "objective_gap_A_minus_B_EUR": planned - perfect,
+                     "cost_of_forecast_error_C_minus_B_EUR": real["cost_EUR"] - perfect,
+                     "cost_of_forecast_error_cents": 100 * (real["cost_EUR"] - perfect),
+                     "max_import_kW": real["max_import_kW"],
+                     "hours_controller_deviated_from_plan": real["hours_adjusted"],
+                     "end_SOC_shortfall_kWh": real["end_soc_shortfall_kWh"]})
+    table = pd.DataFrame(rows).set_index("PV case")
+    print("Cost of the gradient-boosting forecast error, 8 July (EUR):")
+    print(table.T.to_string(float_format="{:+.4f}".format))
+    table.to_csv(TABLES / STORAGE_ERROR_COST_NAME)
+    print(f"Saved {TABLES / STORAGE_ERROR_COST_NAME}")
+    return table
+
+
+def rmse_vs_decision() -> dict:
+    """Task 11.4: does a lower RMSE give a better battery decision? Every
+    model on every day, 1-8 July (step 38)."""
+    from src import storage_study as st
+    fc = storage_forecasts()
+    data = st.load_all()
+    tables, plans = [], {}
+    for name, pv, price in st.cases(data):
+        t, p = st.evaluate_case(fc, pv, price)
+        tables.append(t.assign(case=name))
+        plans[name] = p
+    table = pd.concat(tables, ignore_index=True)
+    table["regret_cents"] = 100 * table["regret_EUR"]
+    pairs = st.discordant_pairs(table)
+    n_pairs = sum(len(g) * (len(g) - 1) // 2 for _, g in table.groupby("case"))
+    wide = table.pivot_table(index="case", columns="model", values=["RMSE_kWh", "regret_cents"],
+                             sort=False)
+    print("RMSE (kWh) and regret (cents: realised cost - perfect-forecast cost) per day:")
+    print(wide.to_string(float_format="{:.3f}".format))
+    rank = table.groupby("case", sort=False).apply(
+        lambda g: g["RMSE_kWh"].corr(g["regret_EUR"], method="spearman"), include_groups=False)
+    print(f"\nPairs where the lower-RMSE model made the costlier decision: {len(pairs)} "
+          f"of {n_pairs} model pairs ({len(pairs) / n_pairs:.0%}).")
+    print("Spearman correlation of RMSE and regret within each day: "
+          + ", ".join(f"{c} {r:+.2f}"
+                      for c, r in rank.items()))
+    print(f"Totals over all 9 cases (cents): " + ", ".join(
+        f"{m} {table[table['model'] == m]['regret_cents'].sum():.1f}" for m in st.MODELS))
+    table.to_csv(TABLES / STORAGE_DECISIONS_NAME, index=False)
+    pairs.to_csv(TABLES / STORAGE_PAIRS_NAME, index=False)
+    print(f"Saved {TABLES / STORAGE_DECISIONS_NAME}\nSaved {TABLES / STORAGE_PAIRS_NAME}")
+
+    case = "Tue 08 Jul, PV high"
+    p = plans[case]
+    actual = fc.loc[st.OPT_DAY, "actual"]
+    hours = pd.DataFrame({
+        "actual": actual,
+        **{f"{m} forecast": fc.loc[st.OPT_DAY, m] for m in (st.GB, "Seasonal naive 24 h")},
+        **{f"SOC {m}": p[m]["soc_kWh"] for m in ("Perfect forecast", st.GB, "Seasonal naive 24 h")},
+        **{f"discharge {m}": p[m]["discharge_kW"]
+           for m in ("Perfect forecast", st.GB, "Seasonal naive 24 h")},
+    }).set_axis(actual.index.strftime("%H:%M"))
+    print(f"\n{case}: forecasts, discharge and SOC by hour (kWh)")
+    print(hours.loc[["08:00", "09:00", "10:00", "11:00", "12:00", "17:00", "18:00", "19:00",
+                     "20:00", "21:00", "22:00", "23:00"]].to_string(float_format="{:.2f}".format))
+    evening = actual.between_time("17:00", "22:00").index
+    for m in (st.GB, "Seasonal naive 24 h"):
+        print(f"  {m}: evening (17-22 h) demand forecast {fc.loc[evening, m].sum():.2f} kWh "
+              f"vs actual {actual[evening].sum():.2f}; whole-day RMSE "
+              f"{table[(table['case'] == case) & (table['model'] == m)]['RMSE_kWh'].item():.3f}")
+    plot_rmse_vs_decision(fc, plans[case], case)
+    return {"table": table, "pairs": pairs}
+
+
+def plot_rmse_vs_decision(fc: pd.DataFrame, plans: dict, case: str):
+    """8 July, PV high: two forecasts vs actual demand, and the SOC each
+    plan follows, against the perfect-forecast plan."""
+    from src import optimization as opt
+    from src import storage_study as st
+    setup_notebook()
+    models = [st.GB, "Seasonal naive 24 h"]
+    colors = dict(zip(models, MODEL_COLORS))
+    actual = fc.loc[st.OPT_DAY, "actual"]
+    x = actual.index
+    fig, (top, bottom) = plt.subplots(2, 1, sharex=True, figsize=(11, 7))
+    top.step(x, actual, where="post", color="#0b0b0b", linewidth=1.6, label="actual demand")
+    for m in models:
+        e = fc.loc[st.OPT_DAY, m] - actual
+        top.step(x, fc.loc[st.OPT_DAY, m], where="post", color=colors[m], linewidth=1.4,
+                 label=f"{m} (RMSE {np.sqrt((e ** 2).mean()):.3f})")
+    top.set_ylabel("demand (kWh)")
+    top.legend(loc="upper left", fontsize=9)
+    top.set_title("Forecasts of 8 July", loc="left", fontsize=10)
+    soc_x = x.append(pd.DatetimeIndex([x[-1] + pd.Timedelta(hours=1)]))
+    for m, color in [("Perfect forecast", "#0b0b0b"), *colors.items()]:
+        soc = np.concatenate([[opt.E_INIT_KWH], plans[m]["soc_kWh"].to_numpy()])
+        bottom.plot(soc_x, soc, color=color, marker="o", markersize=3,
+                    linewidth=1.6 if m == "Perfect forecast" else 1.3, label=f"plan: {m}")
+    bottom.axhline(opt.E_MIN_KWH, color="#9b9a97", linewidth=0.8, linestyle=":")
+    bottom.set_ylabel("state of charge (kWh)")
+    bottom.legend(loc="upper right", fontsize=9)
+    bottom.set_title("Battery state of charge each plan follows", loc="left", fontsize=10)
+    bottom.xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 25, 3), tz="UTC"))
+    bottom.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz="UTC"))
+    bottom.set_xlabel("8 July 2014 (UTC)")
+    fig.suptitle(f"Lower RMSE, worse decision: {case}")
+    fig.tight_layout()
+    out = FIGURES / STORAGE_DECISION_FIGURE
+    fig.savefig(out)
+    plt.close(fig)
+    print(f"Saved figure to {out}")
+    return out
+
+
 def error_by_horizon(df: pd.DataFrame) -> pd.DataFrame:
     """Error over the 24 forecast steps: multi-output vs recursive.
 
@@ -2495,6 +2788,26 @@ def main() -> int:
     print("STEP 33 — where the ML gain came from: model family x loss on the same inputs")
     ml_model_vs_features(df)
     print("Separated the model, loss and feature contributions\n")
+
+    print("STEP 34 — Task 11: day-ahead demand forecasts for 1–8 July (4 models)")
+    storage_forecasts(recompute=True)
+    print("Forecast 1–8 July\n")
+
+    print("STEP 35 — optimal battery schedule for 8 July (gradient-boosting forecast)")
+    optimise_battery()
+    print("Optimised the battery\n")
+
+    print("STEP 36 — PV low vs PV high, selling-price sensitivity")
+    compare_pv_cases()
+    print("Compared the PV cases\n")
+
+    print("STEP 37 — cost of the forecast error in EUR")
+    forecast_error_cost()
+    print("Priced the forecast error\n")
+
+    print("STEP 38 — lower RMSE vs better decision")
+    rmse_vs_decision()
+    print("Compared RMSE with decision quality\n")
 
     return 0
 

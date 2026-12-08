@@ -8,7 +8,7 @@ demand** that a home energy management system (battery + PV) could plan with.
 
 One notebook per part, in `notebooks/`. Each one runs on its own: it loads the training data itself, and the only
 cross-part input (Part 8 compares against the Part 6 scores) is computed on the spot if Part 6 has not been run.
-The project conclusions are at the end of notebook 8.
+The project conclusions are at the end of notebook 9.
 
 | Part | Notebook | Content |
 |---|---|---|
@@ -19,13 +19,16 @@ The project conclusions are at the end of notebook 8.
 | 5 | [`05_evaluation_protocol.ipynb`](notebooks/05_evaluation_protocol.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/05_evaluation_protocol.ipynb) | Evaluation protocol (time-ordered split, walk-forward), MAE and nRMSE, baselines |
 | 6 | [`06_arma_models.ipynb`](notebooks/06_arma_models.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/06_arma_models.ipynb) | Stationarity (ADF + KPSS), ACF/PACF, ARMA-family models, SARIMAX with hour of day |
 | 7 | [`07_forecast_week.ipynb`](notebooks/07_forecast_week.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/07_forecast_week.ipynb) | Out-of-sample rolling 7-day forecast (recursive and multi-output), error by horizon, 80 % prediction intervals |
-| 8 | [`08_ml_model.ipynb`](notebooks/08_ml_model.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/08_ml_model.ipynb) | ML model with exogenous inputs (gradient boosting): tuning, improvement per feature, failed configuration, model vs features; project conclusions |
+| 8 | [`08_ml_model.ipynb`](notebooks/08_ml_model.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/08_ml_model.ipynb) | ML model with exogenous inputs (gradient boosting): tuning, improvement per feature, failed configuration, model vs features |
+| 9 | [`09_storage_optimization.ipynb`](notebooks/09_storage_optimization.ipynb) · [nbviewer](https://nbviewer.org/github/eveplakk-crypto/its8080-hems-266083/blob/main/notebooks/09_storage_optimization.ipynb) | From forecast to decision: cost-optimal 24 h battery schedule (Pyomo MILP), PV low vs high, cost of the forecast error, lower RMSE vs better decision; project conclusions |
 
 Main results: the gradient-boosting model (Part 8) has the lowest MAE of all models (validation 0.185 kWh, test
 0.155 kWh, against 0.221 / 0.187 for the multi-output ridge), but on nRMSE it only ties the ridge (validation 0.645 vs
 0.647). Its gain comes mostly from the absolute-error loss combined with trees, not from new features; weather adds
 nothing in April–June. The out-of-sample week was forecast with the multi-output ridge (nRMSE 0.541), which loses to
-"same hour yesterday" on 4–6 July 2014, when the household appears to have been away.
+"same hour yesterday" on 4–6 July 2014, when the household appears to have been away. In the battery optimisation
+(Part 9), the gradient-boosting forecast error costs the household 2.3–2.5 cents on 8 July, about 10–13 % of what the
+battery saves, and in a third of model pairs a lower RMSE gave a costlier battery decision.
 
 ## Run it
 
@@ -38,7 +41,7 @@ python3.14 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# run every notebook in order (about 12 minutes in total)
+# run every notebook in order (about 15 minutes in total)
 for nb in notebooks/0*.ipynb; do
     jupyter nbconvert --to notebook --execute --inplace \
         --ExecutePreprocessor.timeout=1800 "$nb"
@@ -51,7 +54,7 @@ jupyter lab notebooks/
 The same steps also run without Jupyter:
 
 ```bash
-python main.py       # every step, 1–33
+python main.py       # every step, 1–38
 python forecast.py   # only the out-of-sample 7-day forecast (about 2 minutes)
 ```
 
@@ -70,7 +73,7 @@ python forecast.py   # only the out-of-sample 7-day forecast (about 2 minutes)
 ```
 data/raw/          the three source CSV files (training, forecast week, optimization day)
 data/processed/    derived datasets (regenerated, git-ignored)
-notebooks/         01_…08_*.ipynb — one notebook per part, each runs on its own
+notebooks/         01_…09_*.ipynb — one notebook per part, each runs on its own
 src/               the code: cleaning, features, models, evaluation, forecasting pipeline
 main.py            runs every step without Jupyter
 forecast.py        runs only the out-of-sample forecasting pipeline
